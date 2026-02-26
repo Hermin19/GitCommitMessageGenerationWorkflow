@@ -43,14 +43,24 @@ class GitDiffParser:
 
     # ── private helpers ──────────────────────────────────────────────────────
 
+    # def _run(self, *args: str) -> str:
+    #     result = subprocess.run(
+    #         ["git", *args],
+    #         cwd=self.repo_path,
+    #         capture_output=True,
+    #         text=True,
+    #     )
+    #     return result.stdout.strip()
     def _run(self, *args: str) -> str:
         result = subprocess.run(
             ["git", *args],
             cwd=self.repo_path,
             capture_output=True,
             text=True,
+            encoding="utf-8",  # 修复 GBK 问题
+            errors="replace",  # 遇到非法字符替换而不是崩溃
         )
-        return result.stdout.strip()
+        return (result.stdout or "").strip()  # 修复 None 问题
 
     def _get_diff(self, staged: bool) -> str:
         if staged:

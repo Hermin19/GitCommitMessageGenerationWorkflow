@@ -10,6 +10,15 @@ pip install -e ".[dev]"
 
 # 2. Set your LLM key (pick one)
 export OPENAI_API_KEY=sk-fed70168eeff4c0f9a4e05ca4f31c4aa #LLM_api_key (LLM_CMG_1)
+# 1. 设置环境变量（必须在同一个 bash 会话里）
+export OPENAI_API_KEY=sk-fed70168eeff4c0f9a4e05ca4f31c4aa
+export OPENAI_BASE_URL=https://api.deepseek.com
+
+# 2. 确认变量已生效
+echo $OPENAI_API_KEY
+
+# 3. 重新运行
+PYTHONPATH=. py -3.10 -m interfaces.cli generate --dry-run --model deepseek-chat
 #export ANTHROPIC_API_KEY=sk-ant-...
 # Or run Ollama locally (no key needed)
 
@@ -58,4 +67,5 @@ CLI output / git commit
 - `CommitCluster` — semantic clustering of history for style injection
 - Streamlit WebUI (`interfaces/app.py`)
 - `--top-k` interactive selection in CLI
+
 # test

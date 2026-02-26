@@ -1,9 +1,8 @@
 """CommitMessageGenerator — calls an LLM to produce Conventional Commit messages."""
+from __future__ import annotations
 import os
-from typing import Optional
+from typing import List, Optional
 from .schemas import DiffContext
-
-# ── Prompt template ──────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = """You are an expert software engineer writing Git commit messages.
 You MUST follow the Conventional Commits specification exactly:
@@ -20,7 +19,6 @@ Examples:
   feat(auth): add OAuth2 login flow
   fix(api): handle null response from payment gateway
   refactor: extract user validation into helper function
-  docs: update README with setup instructions
 """
 
 USER_TEMPLATE = """Generate a commit message for the following Git diff.
@@ -28,21 +26,24 @@ USER_TEMPLATE = """Generate a commit message for the following Git diff.
 Branch: {branch}
 Files changed: {files}
 Stats: {stats}
-
+{style_section}
 Diff:
 {diff}
 """
 
+STYLE_SECTION_TEMPLATE = """
+Style examples from this repo's history (match this tone and format):
+{examples}
+"""
 
-# ── Generator ─────────────────────────────────────────────────────────────────
 
 class CommitMessageGenerator:
     """Generate commit messages using an LLM backend.
 
     Supported backends (auto-detected from environment):
-      - OpenAI  (OPENAI_API_KEY)
+      - OpenAI  (OPENAI_API_KEY)  — also works for DeepSeek via OPENAI_BASE_URL
       - Anthropic  (ANTHROPIC_API_KEY)
-      - Ollama  (OLLAMA_HOST or always available locally)
+      - Ollama  (local, no key needed)
     """
 
     def __init__(
@@ -50,60 +51,65 @@ class CommitMessageGenerator:
         model: Optional[str] = None,
         backend: Optional[str] = None,
         max_tokens: int = 128,
+        style_examples: Optional[List[str]] = None,
     ):
         self.max_tokens = max_tokens
+        self.style_examples: List[str] = style_examples or []
         self.backend, self.model = self._resolve_backend(backend, model)
 
     # ── public API ────────────────────────────────────────────────────────────
 
     def generate(self, ctx: DiffContext) -> str:
-        """Generate a single commit message for the given DiffContext."""
         if ctx.is_empty:
             raise ValueError("Diff is empty — nothing to commit.")
         prompt = self._build_prompt(ctx)
         return self._call_llm(prompt).strip()
 
-    def generate_candidates(self, ctx: DiffContext, k: int = 3) -> list[str]:
-        """Generate k candidate commit messages."""
+    def generate_candidates(self, ctx: DiffContext, k: int = 3) -> List[str]:
         return [self.generate(ctx) for _ in range(k)]
+
+    def set_style_examples(self, examples: List[str]) -> None:
+        """Inject commit style examples (from CommitCluster) into the prompt."""
+        self.style_examples = examples
 
     # ── backend resolution ────────────────────────────────────────────────────
 
     def _resolve_backend(self, backend: Optional[str], model: Optional[str]):
         if backend:
             return backend, model or self._default_model(backend)
-
         if os.getenv("ANTHROPIC_API_KEY"):
             b = "anthropic"
         elif os.getenv("OPENAI_API_KEY"):
             b = "openai"
         else:
             b = "ollama"
-
         return b, model or self._default_model(b)
 
     @staticmethod
     def _default_model(backend: str) -> str:
-        defaults = {
-            "openai": "gpt-4o-mini",
+        return {
+            "openai": "deepseek-chat",
             "anthropic": "claude-3-5-haiku-20241022",
             "ollama": "llama3",
-        }
-        return defaults.get(backend, "gpt-4o-mini")
+        }.get(backend, "deepseek-chat")
 
     # ── prompt builder ────────────────────────────────────────────────────────
 
-    @staticmethod
-    def _build_prompt(ctx: DiffContext) -> str:
-        # Truncate very large diffs to avoid token limits
+    def _build_prompt(self, ctx: DiffContext) -> str:
         diff = ctx.raw_diff
         if len(diff) > 6000:
             diff = diff[:6000] + "\n... [diff truncated] ..."
+
+        style_section = ""
+        if self.style_examples:
+            examples_str = "\n".join(f"  - {e}" for e in self.style_examples)
+            style_section = STYLE_SECTION_TEMPLATE.format(examples=examples_str)
 
         return USER_TEMPLATE.format(
             branch=ctx.branch,
             files=", ".join(ctx.files_changed) or "unknown",
             stats=ctx.stats or "unknown",
+            style_section=style_section,
             diff=diff,
         )
 
@@ -122,12 +128,8 @@ class CommitMessageGenerator:
 
     def _call_openai(self, user_prompt: str) -> str:
         from openai import OpenAI
-        # Supports DeepSeek / other OpenAI-compatible APIs via OPENAI_BASE_URL
         base_url = os.getenv("OPENAI_BASE_URL", None)
-        client = OpenAI(
-            api_key=os.getenv("OPENAI_API_KEY"),
-            base_url=base_url,
-        )
+        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"), base_url=base_url)
         response = client.chat.completions.create(
             model=self.model,
             max_tokens=self.max_tokens,
