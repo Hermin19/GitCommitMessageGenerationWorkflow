@@ -1,0 +1,14 @@
+README.md
+pyproject.toml
+core/generator.py
+core/parser.py
+core/validator.py
+git_commit_gen.egg-info/PKG-INFO
+git_commit_gen.egg-info/SOURCES.txt
+git_commit_gen.egg-info/dependency_links.txt
+git_commit_gen.egg-info/entry_points.txt
+git_commit_gen.egg-info/requires.txt
+git_commit_gen.egg-info/top_level.txt
+interfaces/cli.py
+models/schemas.py
+test/test_mvp.py

@@ -1,0 +1,664 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>LLM Git Commit Generator — Architecture</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;700&family=Syne:wght@400;700;800&display=swap');
+
+  :root {
+    --bg: #0d0f14;
+    --surface: #141720;
+    --border: #1e2433;
+    --accent: #4fffb0;
+    --accent2: #7b61ff;
+    --accent3: #ff6b6b;
+    --accent4: #ffd166;
+    --text: #e8eaf0;
+    --muted: #5a6070;
+    --card-bg: #181c28;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Syne', sans-serif;
+    min-height: 100vh;
+    padding: 40px 24px;
+  }
+
+  header {
+    text-align: center;
+    margin-bottom: 48px;
+  }
+
+  header h1 {
+    font-size: clamp(1.6rem, 4vw, 2.8rem);
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    background-clip: text;
+  }
+
+  header p {
+    color: var(--muted);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.8rem;
+    margin-top: 8px;
+    letter-spacing: 0.08em;
+  }
+
+  /* ── FLOW DIAGRAM ─────────────────────── */
+  .flow {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0;
+    max-width: 900px;
+    margin: 0 auto 56px;
+  }
+
+  .flow-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    width: 100%;
+  }
+
+  .layer-label {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.65rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.12em;
+    width: 80px;
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .node {
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 20px;
+    background: var(--card-bg);
+    cursor: pointer;
+    transition: all 0.22s ease;
+    position: relative;
+    text-align: center;
+    flex: 1;
+    max-width: 200px;
+  }
+
+  .node:hover, .node.active {
+    transform: translateY(-3px);
+    box-shadow: 0 0 0 1.5px var(--node-color), 0 8px 30px -6px var(--node-color);
+    border-color: var(--node-color);
+  }
+
+  .node-icon { font-size: 1.4rem; margin-bottom: 4px; }
+  .node-name {
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--node-color, var(--text));
+    line-height: 1.3;
+  }
+  .node-sub {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.6rem;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .arrow-v {
+    width: 2px;
+    height: 28px;
+    background: linear-gradient(to bottom, var(--border), var(--border));
+    position: relative;
+    margin: 0 auto;
+    flex-shrink: 0;
+  }
+  .arrow-v::after {
+    content: '';
+    position: absolute;
+    bottom: -5px;
+    left: 50%;
+    transform: translateX(-50%);
+    border: 5px solid transparent;
+    border-top-color: var(--muted);
+    border-bottom: none;
+  }
+
+  .arrow-h {
+    width: 24px;
+    height: 2px;
+    background: var(--border);
+    position: relative;
+    flex-shrink: 0;
+  }
+  .arrow-h::after {
+    content: '';
+    position: absolute;
+    right: -5px;
+    top: 50%;
+    transform: translateY(-50%);
+    border: 5px solid transparent;
+    border-left-color: var(--muted);
+    border-right: none;
+  }
+
+  /* ── DETAIL PANEL ─────────────────────── */
+  .detail-panel {
+    max-width: 900px;
+    margin: 0 auto 48px;
+    border: 1.5px solid var(--border);
+    border-radius: 14px;
+    background: var(--card-bg);
+    overflow: hidden;
+    transition: all 0.3s ease;
+  }
+
+  .detail-header {
+    padding: 20px 28px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 14px;
+  }
+
+  .detail-header h2 {
+    font-size: 1.1rem;
+    font-weight: 800;
+    color: var(--panel-color, var(--accent));
+  }
+
+  .detail-header .badge {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.65rem;
+    padding: 3px 10px;
+    border-radius: 20px;
+    border: 1px solid var(--panel-color, var(--accent));
+    color: var(--panel-color, var(--accent));
+    margin-left: auto;
+  }
+
+  .detail-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 0;
+  }
+
+  .detail-section {
+    padding: 20px 28px;
+    border-right: 1px solid var(--border);
+  }
+  .detail-section:last-child { border-right: none; }
+  .detail-section:nth-child(3), .detail-section:nth-child(4) {
+    border-top: 1px solid var(--border);
+  }
+
+  .detail-section h3 {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.65rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    margin-bottom: 10px;
+  }
+
+  .detail-section ul {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .detail-section ul li {
+    font-size: 0.8rem;
+    color: var(--text);
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    line-height: 1.4;
+  }
+
+  .detail-section ul li::before {
+    content: '→';
+    color: var(--panel-color, var(--accent));
+    font-weight: 700;
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  .code-block {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    background: #0a0c10;
+    border-radius: 8px;
+    padding: 14px;
+    color: var(--accent);
+    white-space: pre;
+    overflow-x: auto;
+    line-height: 1.6;
+  }
+
+  .code-block .kw { color: var(--accent2); }
+  .code-block .fn { color: var(--accent4); }
+  .code-block .cm { color: var(--muted); }
+
+  /* ── PROJECT STRUCTURE ────────────────── */
+  .struct-section {
+    max-width: 900px;
+    margin: 0 auto 48px;
+  }
+
+  .struct-section h2 {
+    font-size: 1rem;
+    font-weight: 800;
+    margin-bottom: 16px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+  }
+
+  .file-tree {
+    background: var(--card-bg);
+    border: 1.5px solid var(--border);
+    border-radius: 12px;
+    padding: 20px 24px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.78rem;
+    line-height: 2;
+    color: var(--text);
+  }
+
+  .file-tree .dir { color: var(--accent4); font-weight: 700; }
+  .file-tree .file { color: var(--text); }
+  .file-tree .comment { color: var(--muted); }
+  .file-tree .highlight { color: var(--accent); }
+
+  /* ── TECH STACK ───────────────────────── */
+  .stack-grid {
+    max-width: 900px;
+    margin: 0 auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 12px;
+  }
+
+  .stack-card {
+    background: var(--card-bg);
+    border: 1.5px solid var(--border);
+    border-radius: 10px;
+    padding: 14px 16px;
+    transition: border-color 0.2s;
+  }
+
+  .stack-card:hover { border-color: var(--accent2); }
+
+  .stack-card .cat {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.58rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    margin-bottom: 4px;
+  }
+
+  .stack-card .lib {
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--accent2);
+  }
+
+  .stack-card .desc {
+    font-size: 0.7rem;
+    color: var(--muted);
+    margin-top: 2px;
+  }
+
+  .section-title {
+    max-width: 900px;
+    margin: 0 auto 16px;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.72rem;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+  }
+
+  .hint {
+    text-align: center;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.65rem;
+    color: var(--muted);
+    margin-bottom: 20px;
+  }
+
+  @media (max-width: 600px) {
+    .detail-body { grid-template-columns: 1fr; }
+    .detail-section:nth-child(2) { border-right: none; }
+    .detail-section:nth-child(3) { border-right: none; }
+    .flow-row { gap: 6px; }
+    .layer-label { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>LLM Git Commit Generator</h1>
+  <p>// Software Architecture — Greenfield · Python · Modular</p>
+</header>
+
+<p class="hint">↓ 点击模块查看详情 · Click any module to explore</p>
+
+<!-- FLOW DIAGRAM -->
+<div class="flow" id="flow">
+
+  <!-- Input Layer -->
+  <div class="flow-row">
+    <span class="layer-label">Input</span>
+    <div class="node" style="--node-color:#ffd166" data-id="git" onclick="select('git')">
+      <div class="node-icon">📁</div>
+      <div class="node-name">Git Repository</div>
+      <div class="node-sub">local / remote</div>
+    </div>
+    <span style="width:80px; flex-shrink:0"></span>
+  </div>
+
+  <div style="height:28px; display:flex; align-items:center; justify-content:center; width:100%; max-width:900px; margin:0 auto;">
+    <div class="arrow-v" style="margin-left:calc(50% - 80px);"></div>
+  </div>
+
+  <!-- Parser Layer -->
+  <div class="flow-row">
+    <span class="layer-label">Parse</span>
+    <div class="node" style="--node-color:#4fffb0" data-id="parser" onclick="select('parser')">
+      <div class="node-icon">🔍</div>
+      <div class="node-name">GitDiffParser</div>
+      <div class="node-sub">parser.py</div>
+    </div>
+    <span style="width:80px; flex-shrink:0"></span>
+  </div>
+
+  <div style="height:28px; display:flex; align-items:center; justify-content:center; width:100%; max-width:900px; margin:0 auto;">
+    <div class="arrow-v" style="margin-left:calc(50% - 80px);"></div>
+  </div>
+
+  <!-- Core Layer -->
+  <div class="flow-row">
+    <span class="layer-label">Core</span>
+    <div class="node" style="--node-color:#7b61ff" data-id="generator" onclick="select('generator')">
+      <div class="node-icon">🤖</div>
+      <div class="node-name">CommitMessage<br>Generator</div>
+      <div class="node-sub">generator.py</div>
+    </div>
+    <div class="arrow-h"></div>
+    <div class="node" style="--node-color:#ff6b6b" data-id="validator" onclick="select('validator')">
+      <div class="node-icon">✅</div>
+      <div class="node-name">CommitValidator</div>
+      <div class="node-sub">validator.py</div>
+    </div>
+    <div class="arrow-h"></div>
+    <div class="node" style="--node-color:#06d6a0" data-id="cluster" onclick="select('cluster')">
+      <div class="node-icon">🧩</div>
+      <div class="node-name">CommitCluster</div>
+      <div class="node-sub">cluster.py</div>
+    </div>
+    <span style="width:80px; flex-shrink:0"></span>
+  </div>
+
+  <div style="height:28px; display:flex; align-items:center; justify-content:center; width:100%; max-width:900px; margin:0 auto;">
+    <div class="arrow-v" style="margin-left:calc(50% - 80px);"></div>
+  </div>
+
+  <!-- Interface Layer -->
+  <div class="flow-row">
+    <span class="layer-label">UI</span>
+    <div class="node" style="--node-color:#ffd166" data-id="cli" onclick="select('cli')">
+      <div class="node-icon">⌨️</div>
+      <div class="node-name">CLI</div>
+      <div class="node-sub">cli.py · Typer</div>
+    </div>
+    <div class="arrow-h"></div>
+    <div class="node" style="--node-color:#ff6b6b" data-id="webui" onclick="select('webui')">
+      <div class="node-icon">🌐</div>
+      <div class="node-name">WebUI</div>
+      <div class="node-sub">app.py · Streamlit</div>
+    </div>
+    <span style="width:80px; flex-shrink:0"></span>
+  </div>
+</div>
+
+<!-- DETAIL PANEL -->
+<div class="detail-panel" id="detail-panel">
+  <div class="detail-header">
+    <span style="font-size:1.6rem" id="d-icon">🏗️</span>
+    <h2 id="d-title">点击上方模块查看详细设计</h2>
+    <span class="badge" id="d-badge">SELECT A MODULE</span>
+  </div>
+  <div class="detail-body" id="d-body">
+    <div class="detail-section" style="grid-column: span 2; color: var(--muted); font-size: 0.82rem; line-height: 1.7;">
+      每个模块都有清晰的职责边界。选择任意一个模块，查看：接口设计、核心方法、依赖关系与示例代码。
+    </div>
+  </div>
+</div>
+
+<!-- FILE TREE -->
+<div class="section-title">📂 Project Structure</div>
+<div class="struct-section">
+  <div class="file-tree">
+<span class="dir">git_commit_gen/</span>
+├── <span class="dir">core/</span>
+│   ├── <span class="highlight">parser.py</span>         <span class="comment"># GitDiffParser</span>
+│   ├── <span class="highlight">generator.py</span>      <span class="comment"># CommitMessageGenerator</span>
+│   ├── <span class="highlight">validator.py</span>      <span class="comment"># CommitValidator</span>
+│   └── <span class="highlight">cluster.py</span>        <span class="comment"># CommitCluster</span>
+├── <span class="dir">interfaces/</span>
+│   ├── <span class="file">cli.py</span>            <span class="comment"># Typer CLI entry point</span>
+│   └── <span class="file">app.py</span>            <span class="comment"># Streamlit WebUI</span>
+├── <span class="dir">models/</span>
+│   └── <span class="file">schemas.py</span>        <span class="comment"># Pydantic data models</span>
+├── <span class="dir">config/</span>
+│   └── <span class="file">settings.py</span>       <span class="comment"># LLM keys, model selection</span>
+├── <span class="dir">tests/</span>
+│   └── <span class="file">test_*.py</span>         <span class="comment"># pytest test suite</span>
+├── <span class="file">pyproject.toml</span>
+└── <span class="file">README.md</span>
+  </div>
+</div>
+
+<!-- TECH STACK -->
+<div class="section-title" style="margin-top:36px;">🔧 Tech Stack</div>
+<div class="stack-grid" style="margin-bottom: 48px;">
+  <div class="stack-card"><div class="cat">LLM</div><div class="lib">LangChain / OpenAI</div><div class="desc">Prompt chaining & model calls</div></div>
+  <div class="stack-card"><div class="cat">CLI</div><div class="lib">Typer</div><div class="desc">Ergonomic CLI with type hints</div></div>
+  <div class="stack-card"><div class="cat">WebUI</div><div class="lib">Streamlit</div><div class="desc">Rapid interactive UI</div></div>
+  <div class="stack-card"><div class="cat">Git</div><div class="lib">GitPython</div><div class="desc">Diff & history extraction</div></div>
+  <div class="stack-card"><div class="cat">Clustering</div><div class="lib">scikit-learn</div><div class="desc">KMeans + sentence embeddings</div></div>
+  <div class="stack-card"><div class="cat">Validation</div><div class="lib">Pydantic + regex</div><div class="desc">Conventional Commits spec</div></div>
+  <div class="stack-card"><div class="cat">Embeddings</div><div class="lib">sentence-transformers</div><div class="desc">Semantic commit vectors</div></div>
+  <div class="stack-card"><div class="cat">Testing</div><div class="lib">pytest</div><div class="desc">Unit & integration tests</div></div>
+</div>
+
+<script>
+const DATA = {
+  git: {
+    icon: '📁', title: 'Git Repository (Input)', badge: 'LAYER: INPUT', color: '#ffd166',
+    responsibilities: ['Staged diffs (git diff --cached)', '最近 N 条提交历史', '当前分支名', '文件变更类型（新增/修改/删除）'],
+    interfaces: ['repo = git.Repo(".")', 'diff = repo.index.diff("HEAD")', 'commits = list(repo.iter_commits(max_count=20))', '支持传入 repo 路径参数'],
+    deps: ['GitPython', 'pathlib', 'subprocess (fallback)'],
+    notes: ['需要处理空 diff 边界情况', '支持 --no-staged 标志读取未暂存变更'],
+    code: `<span class="kw">import</span> git
+
+repo = git.Repo(<span class="highlight">"."</span>)
+diff_text = repo.git.diff(<span class="highlight">"--cached"</span>)
+history = list(repo.iter_commits(
+    max_count=<span class="highlight">20</span>
+))`
+  },
+  parser: {
+    icon: '🔍', title: 'GitDiffParser', badge: 'MODULE: PARSE', color: '#4fffb0',
+    responsibilities: ['解析 unified diff 格式', '提取变更文件列表 + 行级 diff', '读取历史提交（message + metadata）', '构建结构化 DiffContext 对象'],
+    interfaces: ['parse_diff(diff_str) → DiffContext', 'parse_history(repo) → list[CommitRecord]', 'summarize_changes() → str', 'get_changed_modules() → list[str]'],
+    deps: ['GitPython', 'Pydantic (DiffContext schema)', 'unidiff (可选)'],
+    notes: ['DiffContext 包含：files、hunks、stats、branch', 'CommitRecord 包含：hash、message、timestamp、author'],
+    code: `<span class="kw">@dataclass</span>
+<span class="kw">class</span> <span class="fn">DiffContext</span>:
+    files: list[str]
+    raw_diff: str
+    stats: DiffStats
+    branch: str
+
+<span class="kw">def</span> <span class="fn">parse_diff</span>(diff_str: str) -> DiffContext:
+    <span class="cm"># extract files, stats, hunks</span>
+    ...`
+  },
+  generator: {
+    icon: '🤖', title: 'CommitMessageGenerator', badge: 'MODULE: CORE', color: '#7b61ff',
+    responsibilities: ['构建 LLM prompt（含 diff + 历史风格）', '调用 LLM API 生成提交信息', '支持多候选生成（top-k）', '风格适配：参考历史提交语气'],
+    interfaces: ['generate(ctx: DiffContext) → str', 'generate_candidates(ctx, k=3) → list[str]', 'set_model(model_name: str)', 'set_style_examples(commits: list[str])'],
+    deps: ['LangChain / openai SDK', 'CommitValidator (校验候选)', 'GitDiffParser (上游输入)'],
+    notes: ['Prompt 模板独立管理（prompts/commit.jinja2）', '支持 OpenAI / Ollama / Anthropic 切换'],
+    code: `prompt = ChatPromptTemplate.from_messages([
+    (<span class="highlight">"system"</span>, SYSTEM_PROMPT),
+    (<span class="highlight">"user"</span>, <span class="highlight">"Diff:\n{diff}\n\nHistory:\n{history}"</span>)
+])
+
+chain = prompt | llm | StrOutputParser()
+message = chain.invoke({
+    <span class="highlight">"diff"</span>: ctx.raw_diff,
+    <span class="highlight">"history"</span>: style_examples
+})`
+  },
+  validator: {
+    icon: '✅', title: 'CommitValidator', badge: 'MODULE: VALIDATE', color: '#ff6b6b',
+    responsibilities: ['校验 Conventional Commits 规范', '检测 type、scope、subject 格式', '返回结构化校验结果', '提供自动修复建议'],
+    interfaces: ['validate(message: str) → ValidationResult', 'is_valid(message: str) → bool', 'suggest_fix(message: str) → str', 'VALID_TYPES: list[str]'],
+    deps: ['re (regex)', 'Pydantic (ValidationResult)', 'CommitMessageGenerator (修复候选)'],
+    notes: ['Conventional Commits v1.0 规范', 'type: feat|fix|docs|style|refactor|test|chore…', 'subject 长度 ≤ 72 字符'],
+    code: `PATTERN = re.compile(
+  r<span class="highlight">'^(?P&lt;type&gt;feat|fix|docs|refactor)'</span>
+  r<span class="highlight">r'(?:\((?P&lt;scope&gt;\w+)\))?'</span>
+  r<span class="highlight">r': (?P&lt;subject&gt;.{1,72})$'</span>
+)
+
+<span class="kw">def</span> <span class="fn">validate</span>(msg: str) -> ValidationResult:
+    m = PATTERN.match(msg)
+    <span class="kw">return</span> ValidationResult(valid=bool(m), ...)`
+  },
+  cluster: {
+    icon: '🧩', title: 'CommitCluster', badge: 'MODULE: CLUSTER', color: '#06d6a0',
+    responsibilities: ['对历史提交做语义向量化', 'KMeans / DBSCAN 语义聚类', '识别提交风格与常见模式', '为 Generator 提供风格参考样本'],
+    interfaces: ['fit(commits: list[str])', 'get_representative(n=3) → list[str]', 'label_clusters() → dict[int, str]', 'get_style_summary() → str'],
+    deps: ['sentence-transformers', 'scikit-learn', 'numpy'],
+    notes: ['默认使用 all-MiniLM-L6-v2 嵌入模型', '自动推断 k（elbow method）', '聚类结果用于 Generator 风格注入'],
+    code: `from sentence_transformers import SentenceTransformer
+from sklearn.cluster import KMeans
+
+model = SentenceTransformer(<span class="highlight">'all-MiniLM-L6-v2'</span>)
+vectors = model.encode(commit_messages)
+
+km = KMeans(n_clusters=<span class="highlight">5</span>)
+km.fit(vectors)
+labels = km.labels_`
+  },
+  cli: {
+    icon: '⌨️', title: 'CLI Interface', badge: 'LAYER: INTERFACE', color: '#ffd166',
+    responsibilities: ['git-commit-gen generate（生成提交）', 'git-commit-gen validate <msg>（校验）', 'git-commit-gen cluster --show（显示聚类）', '--model / --top-k / --dry-run 标志'],
+    interfaces: ['typer.Typer() app', 'generate(repo_path, model, top_k)', 'validate(message)', 'cluster(repo_path, show)'],
+    deps: ['Typer', 'Rich（彩色输出）', 'core/* modules'],
+    notes: ['安装后命令：git-commit-gen', '支持 --dry-run 预览不提交', 'Rich 表格展示多候选'],
+    code: `<span class="kw">import</span> typer, rich
+
+app = typer.Typer()
+
+<span class="kw">@app.command()</span>
+<span class="kw">def</span> <span class="fn">generate</span>(
+    top_k: int = <span class="highlight">3</span>,
+    dry_run: bool = <span class="highlight">False</span>
+):
+    ctx = GitDiffParser().parse_diff(...)
+    msgs = generator.generate_candidates(ctx, top_k)`
+  },
+  webui: {
+    icon: '🌐', title: 'Streamlit WebUI', badge: 'LAYER: INTERFACE', color: '#ff6b6b',
+    responsibilities: ['可视化 diff 与生成结果', '多候选提交信息对比选择', '聚类可视化（t-SNE 散点图）', '一键应用选中的提交信息'],
+    interfaces: ['st.text_area (diff 预览)', 'st.selectbox (模型选择)', 'st.columns (候选对比)', 'st.plotly_chart (聚类图)'],
+    deps: ['Streamlit', 'Plotly (聚类可视化)', 'core/* modules'],
+    notes: ['运行：streamlit run interfaces/app.py', '状态管理：st.session_state', '支持上传 .patch 文件'],
+    code: `<span class="kw">import</span> streamlit as st
+
+st.title(<span class="highlight">"Git Commit Generator"</span>)
+
+diff = st.text_area(<span class="highlight">"Paste your diff"</span>)
+<span class="kw">if</span> st.button(<span class="highlight">"Generate"</span>):
+    ctx = parser.parse_diff(diff)
+    candidates = generator.generate_candidates(ctx)
+    st.selectbox(<span class="highlight">"Choose commit"</span>, candidates)`
+  }
+};
+
+let active = null;
+
+function select(id) {
+  if (active === id) {
+    active = null;
+    document.querySelectorAll('.node').forEach(n => n.classList.remove('active'));
+    resetPanel();
+    return;
+  }
+  active = id;
+  document.querySelectorAll('.node').forEach(n => n.classList.remove('active'));
+  document.querySelector(`[data-id="${id}"]`).classList.add('active');
+  showPanel(DATA[id]);
+}
+
+function resetPanel() {
+  document.getElementById('d-icon').textContent = '🏗️';
+  document.getElementById('d-title').textContent = '点击上方模块查看详细设计';
+  document.getElementById('d-badge').textContent = 'SELECT A MODULE';
+  document.getElementById('detail-panel').style.setProperty('--panel-color', 'var(--accent)');
+  document.getElementById('d-body').innerHTML = `<div class="detail-section" style="grid-column:span 2;color:var(--muted);font-size:0.82rem;line-height:1.7;">每个模块都有清晰的职责边界。选择任意一个模块，查看：接口设计、核心方法、依赖关系与示例代码。</div>`;
+}
+
+function showPanel(d) {
+  document.getElementById('d-icon').textContent = d.icon;
+  document.getElementById('d-title').textContent = d.title;
+  document.getElementById('d-badge').textContent = d.badge;
+  document.getElementById('detail-panel').style.setProperty('--panel-color', d.color);
+
+  const toLi = arr => arr.map(s => `<li>${s}</li>`).join('');
+
+  document.getElementById('d-body').innerHTML = `
+    <div class="detail-section">
+      <h3>职责 Responsibilities</h3>
+      <ul>${toLi(d.responsibilities)}</ul>
+    </div>
+    <div class="detail-section">
+      <h3>接口 Public API</h3>
+      <ul>${toLi(d.interfaces)}</ul>
+    </div>
+    <div class="detail-section">
+      <h3>依赖 Dependencies</h3>
+      <ul>${toLi(d.deps)}</ul>
+      <br>
+      <h3 style="margin-top:4px">注意事项 Notes</h3>
+      <ul>${toLi(d.notes)}</ul>
+    </div>
+    <div class="detail-section">
+      <h3>示例代码 Code Sketch</h3>
+      <div class="code-block">${d.code}</div>
+    </div>
+  `;
+}
+</script>
+</body>
+</html>

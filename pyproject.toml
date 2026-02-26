@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "git-commit-gen"
+version = "0.1.0"
+description = "LLM-powered Git commit message generator"
+readme = "README.md"
+requires-python = ">=3.10"
+
+dependencies = [
+    "typer>=0.12",
+    "rich>=13",
+    "openai>=1.0",          # optional: only needed for OpenAI backend
+    "anthropic>=0.25",      # optional: only needed for Anthropic backend
+    "requests>=2.31",       # for Ollama backend
+    "pydantic>=2.0",
+    # streamlit>=1.35       # WebUI (Phase 2)
+    # scikit-learn          # CommitCluster (Phase 2)
+    # sentence-transformers # CommitCluster (Phase 2)
+]
+
+[project.optional-dependencies]
+webui = ["streamlit>=1.35", "plotly>=5"]
+cluster = ["scikit-learn>=1.4", "sentence-transformers>=2.7", "numpy>=1.26"]
+dev = ["pytest>=8", "pytest-mock", "black", "ruff"]
+
+[project.scripts]
+git-commit-gen = "interfaces.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["."]
+
+[tool.ruff]
+line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
