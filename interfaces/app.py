@@ -87,6 +87,8 @@ with tab_generate:
         if input_mode == "From repo (staged)":
             if st.button("Load diff from repo", use_container_width=True):
                 try:
+                    import subprocess
+                    subprocess.run(["git", "add", "."], cwd=repo_path)
                     parser = GitDiffParser(repo_path)
                     ctx = parser.parse()
                     st.session_state["ctx"] = ctx
@@ -174,7 +176,7 @@ with tab_generate:
                             if st.button("git commit", type="primary", use_container_width=True):
                                 import subprocess
                                 #先git add.再commit
-                                subprocess.run(["git", "add", "."], cwd=repo_path)
+                                #subprocess.run(["git", "add", "."], cwd=repo_path)
                                 result = subprocess.run(
                                     ["git", "commit", "-m", chosen],
                                     cwd=repo_path,
