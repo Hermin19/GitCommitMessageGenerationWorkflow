@@ -6,6 +6,8 @@ from models.schemas import DiffContext
 
 class GitDiffParser:
     """Parse staged diff (or last commit diff) from a git repository."""
+    """This class provides methods to extract the current diff, list of changed files, current branch, and diff stats from a Git repository. """
+    """It can also build a DiffContext directly from a raw diff string, which is useful for testing or WebUI inputs."""
 
     def __init__(self, repo_path: str = "."):
         self.repo_path = Path(repo_path).resolve()
@@ -22,6 +24,7 @@ class GitDiffParser:
         diff = self._get_diff(staged=staged_only)
 
         # If staged diff is empty, try unstaged as fallback
+        # This allows the tool to work even if the user forgot to stage their changes, while still preferring staged changes when available.
         if not diff.strip() and staged_only:
             diff = self._get_diff(staged=False)
 
