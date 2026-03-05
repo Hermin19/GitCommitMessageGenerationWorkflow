@@ -1,14 +1,19 @@
-# GitCMGhelper — LLM Git Commit Message Generator
+# GitCMGhelper
 
-基于大语言模型（LLM）自动生成符合 [Conventional Commits](https://www.conventionalcommits.org/) 规范的 Git 提交信息。
+> **基于 LLM 的 Git 智能工作流助手**
+> 覆盖代码审查、提交信息生成、历史 Changelog 归档三大场景，让每一次 `git commit` 都高质量、有迹可循。
 
-## 功能特性
+---
 
-- **GitDiffParser** — 自动读取 `git diff --cached`，提取文件变更与统计信息
-- **CommitMessageGenerator** — 调用 LLM（DeepSeek / OpenAI / Anthropic / Ollama）生成提交信息
-- **CommitValidator** — 校验 Conventional Commits 规范，自动建议修复
-- **CommitCluster** — 对历史提交做语义聚类，提取风格样本注入 Prompt
-- 提供 **CLI** 和 **Streamlit WebUI** 两种使用方式
+## 功能概览
+
+| 模块 | 功能 | CLI 命令 | WebUI Tab |
+|------|------|----------|-----------|
+| **CommitMessageGenerator** | 分析 diff，调用 LLM 生成 Conventional Commits 格式提交信息 | `generate` | Generate Commit |
+| **CommitValidator** | 校验提交信息格式，自动给出修复建议 | `validate` | 内嵌于 Generate |
+| **CodeReviewer** | LLM 审查代码变更，输出评分、问题列表与修复建议 | `review` | Code Review |
+| **ChangelogGenerator** | 解析 git 历史，生成结构化 `CHANGELOG.md` | `changelog` | Changelog |
+| **CommitCluster** | 对历史提交做语义聚类，提取风格样本注入 Prompt | — | History Clusters |
 
 ---
 
@@ -22,14 +27,13 @@
 ## 安装
 
 ```bash
-# 克隆项目
 git clone <your-repo-url>
 cd GitCMGhelper
 
-# 安装依赖
+# 核心依赖
 py -3.10 -m pip install typer rich openai streamlit -i https://pypi.tuna.tsinghua.edu.cn/simple/
 
-# 可选：开启语义聚类（需下载约 90MB 模型）
+# 可选：语义聚类（需下载约 90MB 模型）
 py -3.10 -m pip install scikit-learn sentence-transformers -i https://pypi.tuna.tsinghua.edu.cn/simple/
 ```
 
@@ -37,22 +41,20 @@ py -3.10 -m pip install scikit-learn sentence-transformers -i https://pypi.tuna.
 
 ## 配置
 
-设置 LLM API Key（以 DeepSeek 为例）：
-
 ```bash
-# Git Bash / Linux / macOS
+# DeepSeek（推荐）
 export OPENAI_API_KEY=你的APIKey
 export OPENAI_BASE_URL=https://api.deepseek.com
 
-# 永久生效（写入 ~/.bashrc）
+# 永久写入 ~/.bashrc
 echo 'export OPENAI_API_KEY=你的APIKey' >> ~/.bashrc
 echo 'export OPENAI_BASE_URL=https://api.deepseek.com' >> ~/.bashrc
 source ~/.bashrc
 ```
 
-支持的后端：
+支持的 LLM 后端（通过环境变量自动检测）：
 
-| 后端 | 环境变量 | 默认模型 |
+| 后端 | 触发条件 | 默认模型 |
 |------|----------|----------|
 | DeepSeek | `OPENAI_API_KEY` + `OPENAI_BASE_URL=https://api.deepseek.com` | `deepseek-chat` |
 | OpenAI | `OPENAI_API_KEY` | `gpt-4o-mini` |
@@ -63,95 +65,172 @@ source ~/.bashrc
 
 ## CLI 使用
 
-所有命令在项目根目录下执行，使用 `PYTHONPATH=. py -3.10` 前缀。
+所有命令在项目根目录下执行，使用 `PYTHONPATH=.` 前缀确保模块路径正确。
 
-### 生成提交信息
+### generate — 生成提交信息
 
 ```bash
-# 先暂存变更
-git add .
-
-# 生成并直接提交（使用 DeepSeek）
+# 基础用法（自动 git add + 生成 + 提交）
 PYTHONPATH=. py -3.10 -m interfaces.cli generate --model deepseek-chat
 
-# 预览生成结果，不实际提交
+# 预览模式，不实际提交
 PYTHONPATH=. py -3.10 -m interfaces.cli generate --dry-run --model deepseek-chat
 
 # 生成 3 个候选，交互式选择
 PYTHONPATH=. py -3.10 -m interfaces.cli generate --top-k 3 --model deepseek-chat
 
-# 指定仓库路径
-PYTHONPATH=. py -3.10 -m interfaces.cli generate --repo D:/path/to/repo --model deepseek-chat
-
-# 从 .patch 文件读取 diff
-PYTHONPATH=. py -3.10 -m interfaces.cli generate --diff-file changes.patch --model deepseek-chat
+# 指定其他仓库路径
+PYTHONPATH=. py -3.10 -m interfaces.cli generate --repo "D:/path/to/repo" --model deepseek-chat
 ```
-
-### 校验提交信息
-
-```bash
-PYTHONPATH=. py -3.10 -m interfaces.cli validate "feat(auth): add OAuth2 login"
-# 输出：Valid: feat(auth): add OAuth2 login
-
-PYTHONPATH=. py -3.10 -m interfaces.cli validate "update something"
-# 输出：Invalid: Missing ": " separator
-#        Fix: chore: update something
-```
-
-### 参数说明
 
 | 参数 | 说明 | 默认值 |
 |------|------|--------|
+| `--repo` | 仓库路径 | `.` |
 | `--model` | LLM 模型名称 | `deepseek-chat` |
-| `--backend` | 后端：`openai` / `anthropic` / `ollama` | 自动检测 |
+| `--backend` | `openai` / `anthropic` / `ollama` | 自动检测 |
 | `--top-k` | 生成候选数量 | `1` |
-| `--dry-run` | 预览模式，不执行 `git commit` | `False` |
-| `--repo` | 仓库路径 | `.`（当前目录） |
-| `--diff-file` | 从文件读取 diff | 无 |
+| `--dry-run` | 仅预览，不执行 `git commit` | `False` |
+| `--auto-add / --no-auto-add` | 是否自动执行 `git add .` | `True` |
+| `--diff-file` | 从 `.patch` 文件读取 diff | 无 |
+
+---
+
+### review — LLM 代码审查
+
+对当前 staged 变更进行代码审查，输出质量评分、问题列表与修复建议。
+
+```bash
+# 审查当前仓库的变更
+PYTHONPATH=. py -3.10 -m interfaces.cli review --model deepseek-chat
+
+# 审查指定仓库
+PYTHONPATH=. py -3.10 -m interfaces.cli review --repo "D:/path/to/repo" --model deepseek-chat
+```
+
+**输出示例：**
+
+```
+┌─ Review Result ──────────────────────────────────────────┐
+│ Score:    82/100                                          │
+│ Status:   APPROVED                                        │
+│ Summary:  Overall good quality. Minor style issues found. │
+└──────────────────────────────────────────────────────────┘
+
+Issues Found:
+  WARN  style   auth.py   print statement left in   → Remove before production
+  INFO  todo    api.py    TODO: handle edge case     → Consider implementing
+```
+
+审查维度：
+
+| 类别 | 说明 |
+|------|------|
+| `bug` | 逻辑错误、空指针风险、未处理异常 |
+| `security` | 硬编码密钥、SQL 注入、不安全输入处理 |
+| `performance` | 冗余循环、不必要的重复计算 |
+| `style` | 命名不规范、遗留 debug print、注释代码 |
+| `todo` | TODO / FIXME / HACK 注释 |
+
+---
+
+### changelog — 生成 CHANGELOG.md
+
+从 git 历史自动生成结构化的版本日志。
+
+```bash
+# 生成 Unreleased 变更日志（默认）
+PYTHONPATH=. py -3.10 -m interfaces.cli changelog --model deepseek-chat
+
+# 指定版本号和范围
+PYTHONPATH=. py -3.10 -m interfaces.cli changelog --version v1.1.0 --since v1.0.0
+
+# 仅预览，不写入文件
+PYTHONPATH=. py -3.10 -m interfaces.cli changelog --preview
+
+# 指定输出路径
+PYTHONPATH=. py -3.10 -m interfaces.cli changelog --version v1.0.0 --output ./docs/CHANGELOG.md
+```
+
+| 参数 | 说明 | 默认值 |
+|------|------|--------|
+| `--version` | 版本标签 | `Unreleased` |
+| `--since` | 起始 tag/ref（如 `v1.0.0`） | 无（从头开始） |
+| `--until` | 结束 tag/ref | `HEAD` |
+| `--max` | 最多包含的提交数 | `100` |
+| `--preview` | 仅打印，不保存文件 | `False` |
+| `--output` | 输出文件路径 | `<repo>/CHANGELOG.md` |
+
+**生成格式示例：**
+
+```markdown
+## [v1.1.0] — 2025-06-01
+
+### Breaking Changes
+
+- **api**: redesign response format (abc1234)
+
+### Features
+
+- **auth**: add OAuth2 login flow (def5678)
+- add dark mode support (ghi9012)
+
+### Bug Fixes
+
+- **parser**: handle empty diff edge case (jkl3456)
+
+### Documentation
+
+- update README with setup instructions (mno7890)
+```
+
+---
+
+### validate — 校验提交信息
+
+```bash
+PYTHONPATH=. py -3.10 -m interfaces.cli validate "feat(auth): add OAuth2 login"
+# Valid: feat(auth): add OAuth2 login
+
+PYTHONPATH=. py -3.10 -m interfaces.cli validate "update something"
+# Invalid: Missing ": " separator
+#    Fix: chore: update something
+```
 
 ---
 
 ## WebUI 使用
 
-### 启动
-
 ```bash
 PYTHONPATH=. py -3.10 -m streamlit run interfaces/app.py
 ```
 
-浏览器会自动打开 `http://localhost:8501`。
+浏览器打开 `http://localhost:8501`，左侧边栏配置 Backend / Model / API Key / Repo Path。
 
-### 左侧边栏配置
+### Tab 1：Generate Commit
 
-| 配置项 | 说明 |
-|--------|------|
-| Backend | 选择 LLM 后端（openai / anthropic / ollama） |
-| Model | 填写模型名，如 `deepseek-chat` |
-| API Key | 填写 Key（也可提前设好环境变量） |
-| Base URL | DeepSeek 填 `https://api.deepseek.com`，OpenAI 留空 |
-| Candidates (top-k) | 生成候选数量，1~5 |
-| Repository path | 填写本地仓库绝对路径，如 `D:\1_Graduation_design\GitCMGhelper` |
+1. 选择 diff 来源（从仓库读取 / 手动粘贴）
+2. 点击 **Generate** 调用 LLM，每条候选显示 OK / FAIL 校验状态
+3. 点击 **Use this** 选中，再点 **git commit** 一键提交
 
-### Tab 1：Generate Commit（生成提交）
+### Tab 2：Code Review
 
-1. 选择 diff 来源：
-   - **From repo (staged)**：点击 `Load diff from repo` 自动读取已暂存的变更
-   - **Paste diff manually**：手动粘贴 diff 文本
-2. 点击 **Generate** 按钮，等待 LLM 返回结果
-3. 查看生成的候选信息，每条显示校验状态（OK / FAIL）
-4. 点击 **Use this** 选择满意的提交信息
-5. 点击 **git commit** 执行提交，或 **Copy to clipboard** 复制后手动提交
+1. 选择 diff 来源（与 Generate 独立）
+2. 点击 **Run Review**，等待 LLM 审查
+3. 查看总评分（0-100）、审查状态（APPROVED / NEEDS WORK）
+4. 按 severity 分组展开查看每条问题的详细描述与修复建议
 
-> 注意：点击 `git commit` 前需确保已有 staged 变更（`git add .`）
+### Tab 3：Changelog
 
-### Tab 2：History Clusters（历史聚类）
+1. 填写版本号、起止 tag（可选）、最大提交数
+2. 点击 **Preview** 仅预览，或 **Save CHANGELOG.md** 直接写入仓库
+3. 右侧展示各 section 条目明细与完整 Markdown 预览
 
-1. 设置分析的历史提交数量（默认 50 条）
-2. 选择聚类模式：
-   - 默认：按 Conventional Commit type 关键词分组，无需额外依赖
-   - 勾选 **Semantic clustering**：使用 sentence-transformers 做语义向量聚类（需安装）
-3. 点击 **Run clustering** 查看聚类结果
-4. 点击 **Use style examples in next generation** 将风格样本注入下次生成的 Prompt，使生成风格更贴近本仓库
+### Tab 4：History Clusters
+
+1. 设置分析的历史提交数量
+2. 选择聚类模式（关键词分组 / 语义向量聚类）
+3. 查看各风格聚类下的提交列表
+4. 点击 **Use as style examples** 将代表样本注入 Generate Tab 的 Prompt
 
 ---
 
@@ -161,19 +240,38 @@ PYTHONPATH=. py -3.10 -m streamlit run interfaces/app.py
 GitCMGhelper/
 ├── mycore/
 │   ├── __init__.py
-│   ├── schemas.py        # 数据模型：DiffContext、ValidationResult、ClusterResult
-│   ├── parser.py         # GitDiffParser
-│   ├── generator.py      # CommitMessageGenerator
-│   ├── validator.py      # CommitValidator
-│   └── cluster.py        # CommitCluster
+│   ├── schemas.py        # 数据模型：DiffContext、ValidationResult、ReviewResult、ChangelogResult
+│   ├── parser.py         # GitDiffParser — 提取 diff 与仓库元信息
+│   ├── generator.py      # CommitMessageGenerator — LLM 生成提交信息
+│   ├── validator.py      # CommitValidator — Conventional Commits 校验
+│   ├── reviewer.py       # CodeReviewer — LLM 代码审查
+│   ├── changelog.py      # ChangelogGenerator — 历史提交归档
+│   └── cluster.py        # CommitCluster — 语义聚类与风格注入
 ├── interfaces/
-│   ├── cli.py            # CLI（Typer）
+│   ├── cli.py            # CLI（Typer + Rich）
 │   └── app.py            # WebUI（Streamlit）
 ├── test/
-│   └── test_mvp.py       # 单元测试
+│   └── test_mvp.py
 ├── .gitignore
 ├── pyproject.toml
 └── README.md
+```
+
+---
+
+## Conventional Commits 速查
+
+```
+<type>(<scope>): <subject>
+
+type：feat | fix | docs | style | refactor | perf | test | chore | ci | build | revert
+      加 ! 表示 Breaking Change，如：feat(api)!: redesign response format
+
+示例：
+  feat(auth): add OAuth2 login flow
+  fix(api): handle null response from payment gateway
+  docs: update README with setup instructions
+  chore!: drop Python 3.8 support
 ```
 
 ---
@@ -182,30 +280,4 @@ GitCMGhelper/
 
 ```bash
 PYTHONPATH=. py -3.10 -m pytest test/ -v
-```
-
----
-
-## Conventional Commits 规范速查
-
-```
-<type>(<scope>): <subject>
-
-type 可选值：
-  feat      新功能
-  fix       Bug 修复
-  docs      文档变更
-  style     代码格式（不影响逻辑）
-  refactor  重构
-  perf      性能优化
-  test      测试相关
-  chore     构建/工具链
-  ci        CI 配置
-  build     构建系统
-
-示例：
-  feat(auth): add OAuth2 login flow
-  fix(api): handle null response from payment gateway
-  docs: update README with setup instructions
-  chore: bump openai to 1.x
 ```
