@@ -4,14 +4,21 @@ from .validator import CommitValidator
 from .cluster import CommitCluster
 from .reviewer import CodeReviewer
 from .changelog import ChangelogGenerator
+from .pr_generator import PRDescriptionGenerator
+from .qa import GitHistoryQA
 from .schemas import (
     DiffContext, ValidationResult, ClusterResult,
-    ReviewResult, ReviewIssue, ChangelogEntry, ChangelogResult,
+    ReviewResult, ReviewIssue,
+    ChangelogEntry, ChangelogResult,
+    PRDescription, QAResult, QAMessage,
 )
 
 __all__ = [
     "GitDiffParser", "CommitMessageGenerator", "CommitValidator",
     "CommitCluster", "CodeReviewer", "ChangelogGenerator",
+    "PRDescriptionGenerator", "GitHistoryQA",
     "DiffContext", "ValidationResult", "ClusterResult",
-    "ReviewResult", "ReviewIssue", "ChangelogEntry", "ChangelogResult",
+    "ReviewResult", "ReviewIssue",
+    "ChangelogEntry", "ChangelogResult",
+    "PRDescription", "QAResult", "QAMessage",
 ]

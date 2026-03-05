@@ -232,3 +232,116 @@ def validate(
 
 if __name__ == "__main__":
     app()
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# pr — PR description generator
+# ══════════════════════════════════════════════════════════════════════════════
+@app.command()
+def pr(
+    repo: str = typer.Option(".", "--repo", "-r", help="Path to git repository"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="LLM model name"),
+    backend: Optional[str] = typer.Option(None, "--backend", "-b", help="openai | anthropic | ollama"),
+    since: Optional[str] = typer.Option(None, "--since", "-s", help="Base branch or tag (e.g. main, v1.0.0)"),
+    until: Optional[str] = typer.Option(None, "--until", "-u", help="Head ref (default HEAD)"),
+    max_commits: int = typer.Option(50, "--max", help="Max commits to include"),
+    output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save PR description to file"),
+):
+    """Generate a Pull Request description from a range of commits."""
+    from mycore import PRDescriptionGenerator
+
+    gen = PRDescriptionGenerator(repo_path=repo, model=model, backend=backend)
+    console.print(f"[dim]backend=[bold]{gen.backend}[/bold]  model=[bold]{gen.model}[/bold][/dim]")
+
+    with console.status("[bold green]Reading commits and generating PR description..."):
+        result = gen.generate(since=since, until=until, max_commits=max_commits)
+
+    # Header panel
+    breaking_str = "  [red]BREAKING CHANGES[/red]" if result.breaking else ""
+    console.print(Panel(
+        f"[bold]Title:[/bold]   {result.title}{breaking_str}\n"
+        f"[bold]Summary:[/bold] {result.summary}\n"
+        f"[bold]Commits:[/bold] {result.commit_count}",
+        title="PR Description", border_style="green",
+    ))
+
+    # Changes
+    if result.changes:
+        table = Table(title="Changes", show_header=False, show_lines=False, box=None)
+        table.add_column("", style="dim", width=2)
+        table.add_column("")
+        for c in result.changes:
+            table.add_row("•", c)
+        console.print(table)
+
+    # Affected areas
+    if result.affected_areas:
+        console.print(f"\n[bold]Affected areas:[/bold] {', '.join(result.affected_areas)}")
+
+    # Test suggestions
+    if result.test_suggestions:
+        console.print("\n[bold]Testing checklist:[/bold]")
+        for t in result.test_suggestions:
+            console.print(f"  [ ] {t}")
+
+    # Save to file
+    if output:
+        output.write_text(result.body, encoding="utf-8")
+        console.print(f"\n[bold green]Saved:[/bold green] {output}")
+    else:
+        console.print(Panel(result.body, title="Full Markdown", border_style="dim"))
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# ask — Git history Q&A
+# ══════════════════════════════════════════════════════════════════════════════
+@app.command()
+def ask(
+    repo: str = typer.Option(".", "--repo", "-r", help="Path to git repository"),
+    model: Optional[str] = typer.Option(None, "--model", "-m", help="LLM model name"),
+    backend: Optional[str] = typer.Option(None, "--backend", "-b", help="openai | anthropic | ollama"),
+    max_history: int = typer.Option(300, "--max-history", help="Max commits to load"),
+    question: Optional[str] = typer.Argument(None, help="Question to ask (omit for interactive mode)"),
+):
+    """Ask natural language questions about the repository's git history."""
+    from mycore import GitHistoryQA
+
+    qa = GitHistoryQA(repo_path=repo, model=model, backend=backend, max_history=max_history)
+    console.print(f"[dim]backend=[bold]{qa.backend}[/bold]  model=[bold]{qa.model}[/bold][/dim]")
+
+    with console.status("[bold green]Loading commit history..."):
+        qa.load()
+
+    semantic = qa._vectors is not None
+    console.print(
+        f"[green]Loaded {qa.corpus_size} commits.[/green]  "
+        f"Retrieval: [bold]{'semantic' if semantic else 'keyword'}[/bold]"
+    )
+
+    # Single question mode
+    if question:
+        with console.status("[bold green]Thinking..."):
+            result = qa.ask(question)
+        console.print(Panel(result.answer, title="Answer", border_style="green"))
+        if result.sources:
+            console.print("[dim]Sources:[/dim]")
+            for s in result.sources[:5]:
+                console.print(f"  [dim]{s}[/dim]")
+        return
+
+    # Interactive mode
+    console.print("[bold cyan]Interactive mode[/bold cyan] — type your question, or 'quit' to exit.\n")
+    while True:
+        try:
+            q = typer.prompt("You")
+        except (EOFError, KeyboardInterrupt):
+            break
+        if q.strip().lower() in ("quit", "exit", "q"):
+            break
+        with console.status("[bold green]Thinking..."):
+            result = qa.ask(q)
+        console.print(Panel(result.answer, title="Assistant", border_style="cyan"))
+        if result.sources:
+            console.print("[dim]Based on: " + " | ".join(
+                s.split("] ")[0].strip("[") for s in result.sources[:4]
+            ) + "[/dim]\n")

@@ -53,8 +53,8 @@ with st.sidebar:
 st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM")
 
-tab_gen, tab_review, tab_changelog, tab_cluster = st.tabs([
-    "Generate Commit", "Code Review", "Changelog", "History Clusters"
+tab_gen, tab_review, tab_changelog, tab_pr, tab_qa, tab_cluster = st.tabs([
+    "Generate Commit", "Code Review", "Changelog", "PR Description", "History Q&A", "History Clusters"
 ])
 
 
@@ -316,7 +316,172 @@ with tab_changelog:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# TAB 4 — History Clusters
+# TAB 4 — PR Description
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_pr:
+    st.subheader("PR / MR Description Generator")
+    st.caption("Summarise a range of commits into a ready-to-paste Pull Request description.")
+
+    col_l, col_r = st.columns([1, 2], gap="large")
+
+    with col_l:
+        pr_since = st.text_input("Since (base branch / tag)", placeholder="main  or  v1.0.0", key="pr_since")
+        pr_until = st.text_input("Until (head ref)", placeholder="HEAD", key="pr_until")
+        pr_max   = st.number_input("Max commits", 1, 200, 30, key="pr_max")
+
+        if st.button("Generate PR Description", type="primary", use_container_width=True):
+            with st.spinner("Reading commits and generating..."):
+                try:
+                    from mycore import PRDescriptionGenerator
+                    gen = PRDescriptionGenerator(repo_path=repo_path, model=model, backend=backend)
+                    result = gen.generate(
+                        since=pr_since or None,
+                        until=pr_until or None,
+                        max_commits=int(pr_max),
+                    )
+                    st.session_state["pr_result"] = result
+                except Exception as e:
+                    st.error(str(e))
+
+    with col_r:
+        if "pr_result" in st.session_state:
+            res = st.session_state["pr_result"]
+
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Commits", res.commit_count)
+            c2.metric("Breaking", "YES ⚠️" if res.breaking else "No")
+            c3.metric("Areas", len(res.affected_areas))
+
+            st.divider()
+            st.write(f"**Title:** {res.title}")
+            st.write(f"**Summary:** {res.summary}")
+
+            if res.changes:
+                st.write("**Changes:**")
+                for c in res.changes:
+                    st.markdown(f"- {c}")
+
+            if res.affected_areas:
+                st.write("**Affected areas:** " + ", ".join(f"`{a}`" for a in res.affected_areas))
+
+            if res.test_suggestions:
+                st.write("**Testing checklist:**")
+                for t in res.test_suggestions:
+                    st.markdown(f"- [ ] {t}")
+
+            st.divider()
+            st.write("**Full Markdown (copy to GitHub/GitLab):**")
+            st.code(res.body, language="markdown")
+        else:
+            st.info("Configure the commit range on the left and click Generate.")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 5 — History Q&A
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_qa:
+    st.subheader("Git History Q&A")
+    st.caption("Ask natural language questions about this repository's commit history.")
+
+    # Load corpus once per repo_path
+    qa_key = f"qa_engine_{repo_path}"
+    if qa_key not in st.session_state:
+        st.session_state[qa_key] = None
+
+    col_ctrl, col_chat = st.columns([1, 2], gap="large")
+
+    with col_ctrl:
+        qa_max = st.number_input("Max commits to load", 50, 1000, 300, key="qa_max")
+
+        if st.button("Load / Reload History", type="primary", use_container_width=True):
+            with st.spinner("Loading commit history..."):
+                try:
+                    from mycore import GitHistoryQA
+                    engine = GitHistoryQA(
+                        repo_path=repo_path, model=model, backend=backend,
+                        max_history=int(qa_max),
+                    )
+                    engine.load()
+                    st.session_state[qa_key] = engine
+                    st.session_state["qa_history"] = []
+                    semantic = engine._vectors is not None
+                    st.success(
+                        f"Loaded {engine.corpus_size} commits.  "
+                        f"Retrieval: **{'semantic' if semantic else 'keyword'}**"
+                    )
+                except Exception as e:
+                    st.error(str(e))
+
+        if st.session_state[qa_key]:
+            engine = st.session_state[qa_key]
+            st.metric("Commits loaded", engine.corpus_size)
+            if st.button("Clear conversation", use_container_width=True):
+                engine.reset_conversation()
+                st.session_state["qa_history"] = []
+                st.rerun()
+
+        st.divider()
+        st.write("**Example questions:**")
+        examples = [
+            "What features were added recently?",
+            "Which files were changed most often?",
+            "Were there any breaking changes?",
+            "What bug fixes were made last week?",
+            "Who made the most commits?",
+        ]
+        for ex in examples:
+            if st.button(ex, key=f"ex_{ex[:20]}", use_container_width=True):
+                st.session_state["qa_prefill"] = ex
+
+    with col_chat:
+        # Render conversation history
+        if "qa_history" not in st.session_state:
+            st.session_state["qa_history"] = []
+
+        for msg in st.session_state["qa_history"]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+                if msg.get("sources"):
+                    with st.expander("Sources", expanded=False):
+                        for s in msg["sources"]:
+                            st.caption(s)
+
+        # Input
+        prefill = st.session_state.pop("qa_prefill", "")
+        question = st.chat_input("Ask about this repository...", key="qa_input")
+        if not question and prefill:
+            question = prefill
+
+        if question:
+            if not st.session_state[qa_key]:
+                st.warning("Please load the history first.")
+            else:
+                # Show user message
+                with st.chat_message("user"):
+                    st.markdown(question)
+                st.session_state["qa_history"].append({"role": "user", "content": question})
+
+                # Get answer
+                with st.chat_message("assistant"):
+                    with st.spinner("Thinking..."):
+                        try:
+                            result = st.session_state[qa_key].ask(question)
+                            st.markdown(result.answer)
+                            if result.sources:
+                                with st.expander("Sources", expanded=False):
+                                    for s in result.sources[:6]:
+                                        st.caption(s)
+                            st.session_state["qa_history"].append({
+                                "role": "assistant",
+                                "content": result.answer,
+                                "sources": result.sources[:6],
+                            })
+                        except Exception as e:
+                            st.error(str(e))
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 6 — History Clusters
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_cluster:
     st.subheader("Commit History Clusters")
