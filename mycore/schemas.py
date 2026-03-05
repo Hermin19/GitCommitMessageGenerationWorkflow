@@ -87,3 +87,31 @@ class ChangelogResult:
     sections: Dict[str, List[ChangelogEntry]]   # type -> entries
     markdown: str                                # final rendered markdown
     breaking_changes: List[ChangelogEntry] = field(default_factory=list)
+
+
+@dataclass
+class PRDescription:
+    """Output from PRDescriptionGenerator."""
+    title: str
+    body: str                          # full markdown body
+    summary: str                       # one-line summary
+    changes: List[str]                 # bullet list of changes
+    affected_areas: List[str]          # modules / files affected
+    test_suggestions: List[str]        # what to test
+    breaking: bool = False
+    commit_count: int = 0
+
+
+@dataclass
+class QAMessage:
+    """A single turn in the git history Q&A conversation."""
+    role: str                          # "user" | "assistant"
+    content: str
+
+
+@dataclass
+class QAResult:
+    """Output from GitHistoryQA."""
+    answer: str
+    sources: List[str]                 # relevant commit hashes / messages used
+    conversation: List[QAMessage] = field(default_factory=list)

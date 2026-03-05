@@ -19,12 +19,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from mycore import (
     GitDiffParser, CommitMessageGenerator, CommitValidator,
-    CodeReviewer, ChangelogGenerator,
+    CodeReviewer, ChangelogGenerator, PRDescriptionGenerator, GitHistoryQA,
 )
 
 app = typer.Typer(
     name="git-commit-gen",
-    help="LLM-powered Git workflow assistant: generate, review, changelog",
+    help="LLM-powered Git workflow assistant: generate, review, changelog, pr, ask",
     add_completion=False,
 )
 console = Console(legacy_windows=False)
@@ -44,10 +44,8 @@ def generate(
     diff_file: Optional[Path] = typer.Option(None, "--diff-file", help="Read diff from file"),
 ):
     """Generate a commit message for staged changes."""
-
     if auto_add:
-        subprocess.run(["git", "add", "."], cwd=repo,
-                       capture_output=True)
+        subprocess.run(["git", "add", "."], cwd=repo, capture_output=True)
 
     with console.status("[bold green]Parsing diff..."):
         parser = GitDiffParser(repo)
@@ -114,7 +112,6 @@ def review(
     diff_file: Optional[Path] = typer.Option(None, "--diff-file", help="Read diff from file"),
 ):
     """Review staged changes with LLM and get quality feedback."""
-
     if auto_add:
         subprocess.run(["git", "add", "."], cwd=repo, capture_output=True)
 
@@ -139,7 +136,6 @@ def review(
     with console.status("[bold green]Reviewing code..."):
         result = reviewer.review(ctx)
 
-    # Score badge
     score_color = "green" if result.score >= 75 else ("yellow" if result.score >= 50 else "red")
     approved_str = "[green]APPROVED[/green]" if result.approved else "[red]NEEDS WORK[/red]"
 
@@ -163,10 +159,8 @@ def review(
             color = sev_colors.get(issue.severity, "white")
             table.add_row(
                 f"[{color}]{issue.severity.upper()}[/{color}]",
-                issue.category,
-                issue.file,
-                issue.description,
-                issue.suggestion,
+                issue.category, issue.file,
+                issue.description, issue.suggestion,
             )
         console.print(table)
     else:
@@ -180,25 +174,18 @@ def review(
 def changelog(
     repo: str = typer.Option(".", "--repo", "-r", help="Path to git repository"),
     version: str = typer.Option("Unreleased", "--version", "-v", help="Version tag"),
-    since: Optional[str] = typer.Option(None, "--since", "-s", help="Start tag/ref (e.g. v1.0.0)"),
-    until: Optional[str] = typer.Option(None, "--until", "-u", help="End tag/ref (default HEAD)"),
+    since: Optional[str] = typer.Option(None, "--since", "-s", help="Start tag/ref"),
+    until: Optional[str] = typer.Option(None, "--until", "-u", help="End tag/ref"),
     max_commits: int = typer.Option(100, "--max", help="Max commits to include"),
     output: Optional[str] = typer.Option(None, "--output", "-o", help="Output file path"),
     preview: bool = typer.Option(False, "--preview", help="Print without saving"),
 ):
     """Generate CHANGELOG.md from git commit history."""
-
     gen = ChangelogGenerator(repo)
 
     with console.status("[bold green]Reading git history..."):
-        result = gen.generate(
-            version=version,
-            since=since,
-            until=until,
-            max_commits=max_commits,
-        )
+        result = gen.generate(version=version, since=since, until=until, max_commits=max_commits)
 
-    # Summary stats
     total = sum(len(v) for v in result.sections.values())
     console.print(Panel(
         f"[bold]Version:[/bold]          {result.version}\n"
@@ -219,23 +206,7 @@ def changelog(
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# validate
-# ══════════════════════════════════════════════════════════════════════════════
-@app.command()
-def validate(
-    message: str = typer.Argument(..., help="Commit message to validate"),
-):
-    """Validate a commit message against Conventional Commits spec."""
-    result = CommitValidator().validate(message)
-    console.print(str(result))
-
-
-if __name__ == "__main__":
-    app()
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# pr — PR description generator
+# pr
 # ══════════════════════════════════════════════════════════════════════════════
 @app.command()
 def pr(
@@ -248,15 +219,12 @@ def pr(
     output: Optional[Path] = typer.Option(None, "--output", "-o", help="Save PR description to file"),
 ):
     """Generate a Pull Request description from a range of commits."""
-    from mycore import PRDescriptionGenerator
-
     gen = PRDescriptionGenerator(repo_path=repo, model=model, backend=backend)
     console.print(f"[dim]backend=[bold]{gen.backend}[/bold]  model=[bold]{gen.model}[/bold][/dim]")
 
     with console.status("[bold green]Reading commits and generating PR description..."):
         result = gen.generate(since=since, until=until, max_commits=max_commits)
 
-    # Header panel
     breaking_str = "  [red]BREAKING CHANGES[/red]" if result.breaking else ""
     console.print(Panel(
         f"[bold]Title:[/bold]   {result.title}{breaking_str}\n"
@@ -265,7 +233,6 @@ def pr(
         title="PR Description", border_style="green",
     ))
 
-    # Changes
     if result.changes:
         table = Table(title="Changes", show_header=False, show_lines=False, box=None)
         table.add_column("", style="dim", width=2)
@@ -274,17 +241,14 @@ def pr(
             table.add_row("•", c)
         console.print(table)
 
-    # Affected areas
     if result.affected_areas:
         console.print(f"\n[bold]Affected areas:[/bold] {', '.join(result.affected_areas)}")
 
-    # Test suggestions
     if result.test_suggestions:
         console.print("\n[bold]Testing checklist:[/bold]")
         for t in result.test_suggestions:
             console.print(f"  [ ] {t}")
 
-    # Save to file
     if output:
         output.write_text(result.body, encoding="utf-8")
         console.print(f"\n[bold green]Saved:[/bold green] {output}")
@@ -293,7 +257,7 @@ def pr(
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# ask — Git history Q&A
+# ask
 # ══════════════════════════════════════════════════════════════════════════════
 @app.command()
 def ask(
@@ -304,8 +268,6 @@ def ask(
     question: Optional[str] = typer.Argument(None, help="Question to ask (omit for interactive mode)"),
 ):
     """Ask natural language questions about the repository's git history."""
-    from mycore import GitHistoryQA
-
     qa = GitHistoryQA(repo_path=repo, model=model, backend=backend, max_history=max_history)
     console.print(f"[dim]backend=[bold]{qa.backend}[/bold]  model=[bold]{qa.model}[/bold][/dim]")
 
@@ -318,7 +280,6 @@ def ask(
         f"Retrieval: [bold]{'semantic' if semantic else 'keyword'}[/bold]"
     )
 
-    # Single question mode
     if question:
         with console.status("[bold green]Thinking..."):
             result = qa.ask(question)
@@ -329,7 +290,6 @@ def ask(
                 console.print(f"  [dim]{s}[/dim]")
         return
 
-    # Interactive mode
     console.print("[bold cyan]Interactive mode[/bold cyan] — type your question, or 'quit' to exit.\n")
     while True:
         try:
@@ -345,3 +305,19 @@ def ask(
             console.print("[dim]Based on: " + " | ".join(
                 s.split("] ")[0].strip("[") for s in result.sources[:4]
             ) + "[/dim]\n")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# validate
+# ══════════════════════════════════════════════════════════════════════════════
+@app.command()
+def validate(
+    message: str = typer.Argument(..., help="Commit message to validate"),
+):
+    """Validate a commit message against Conventional Commits spec."""
+    result = CommitValidator().validate(message)
+    console.print(str(result))
+
+
+if __name__ == "__main__":
+    app()

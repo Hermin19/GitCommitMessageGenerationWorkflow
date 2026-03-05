@@ -14,6 +14,8 @@
 | **CodeReviewer** | LLM 审查代码变更，输出评分、问题列表与修复建议 | `review` | Code Review |
 | **ChangelogGenerator** | 解析 git 历史，生成结构化 `CHANGELOG.md` | `changelog` | Changelog |
 | **CommitCluster** | 对历史提交做语义聚类，提取风格样本注入 Prompt | — | History Clusters |
+| **PRDesciptionGenerator** | 基于 commit 区间自动生成结构化 PR/MR 描述（标题、摘要、变更列表等） | `pr` | PR Description |
+| **GitHistoryQA** | Git 历史问答系统（RAG）：从历史提交中检索并回答开发问题 | `ask` | History Q&A |
 
 ---
 
@@ -198,6 +200,101 @@ PYTHONPATH=. py -3.10 -m interfaces.cli validate "update something"
 
 ---
 
+### pr—
+
+根据指定 commit 区间自动生成结构化 Pull Request / Merge Request 描述。
+
+系统会：
+
+1. 读取指定分支或 tag 之间的 commit
+2. 提取变更摘要
+3. 调用 LLM 生成标准化 PR 描述
+
+生成内容包括：
+
+- PR 标题
+- 一句话摘要
+- 主要变更列表
+- 影响范围
+- 测试建议
+- 完整 Markdown 描述
+
+### 示例
+
+```
+PYTHONPATH=. py -3.10 -m interfaces.cli pr --since main --model deepseek-chat
+```
+
+输出示例：
+
+```
+## Title
+feat: improve authentication and API error handling
+
+## Summary
+This PR improves the authentication workflow and fixes several API error handling issues.
+
+## Changes
+- refactor login validation logic
+- add error handling for token expiration
+- improve API response format
+
+## Impact
+- authentication module
+- API response schema
+
+## Testing
+- unit tests for login module
+- API integration tests
+```
+
+参数：
+
+| 参数      | 说明           |
+| --------- | -------------- |
+| `--since` | 起始分支或 tag |
+| `--until` | 结束 commit    |
+| `--repo`  | 仓库路径       |
+| `--model` | LLM 模型       |
+
+------
+
+# Git 历史问答（ask）
+
+GitHistoryQA 提供 **基于 Git 历史的开发问答能力**。
+
+系统会：
+
+1. 读取 Git 历史 commit
+2. 构建本地语料库
+3. 根据用户问题检索相关提交
+4. 将检索结果作为上下文输入 LLM
+5. 生成解释性回答
+
+该模块采用 **RAG（Retrieval-Augmented Generation）架构**。
+
+### 示例
+
+```
+PYTHONPATH=. py -3.10 -m interfaces.cli ask --model deepseek-chat
+```
+
+进入交互模式：
+
+```
+Ask a question about the repository history.
+
+> why was authentication refactored?
+
+Answer:
+The authentication module was refactored in commit 3a82f1 to improve token validation
+and reduce duplicated logic.
+
+Relevant commits:
+- 3a82f1 refactor auth validation
+- 9b7f33 fix token expiration bug
+```
+
 ## WebUI 使用
 
 ```bash
@@ -276,8 +373,24 @@ type：feat | fix | docs | style | refactor | perf | test | chore | ci | build |
 
 ---
 
-## 运行测试
+## 系统结构
 
-```bash
-PYTHONPATH=. py -3.10 -m pytest test/ -v
-```
+1. **Git Data Layer**
+   - git diff
+   - git log
+   - commit metadata
+
+2. **Processing Layer**
+   - diff parser
+   - commit clustering
+   - history indexing
+
+3. **LLM Intelligence Layer**
+   - commit message generation
+   - code review
+   - PR description generation
+   - Git history Q&A (RAG)
+
+4. **Interface Layer**
+   - CLI interface
+   - Web UI (Streamlit)
