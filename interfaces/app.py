@@ -71,7 +71,6 @@ with tab_gen:
         if input_mode == "From repo (staged)":
             if st.button("Load diff from repo", use_container_width=True, key="load_gen"):
                 try:
-                    subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True) #点load diff的适合默认先add
                     ctx = GitDiffParser(repo_path).parse()
                     st.session_state["gen_ctx"] = ctx
                 except Exception as e:
@@ -123,17 +122,56 @@ with tab_gen:
                     st.divider()
                     chosen = st.session_state["chosen"]
                     st.success(f"Selected: `{chosen}`")
-                    col_a, col_b = st.columns(2)
+
+                    col_a, col_b, col_c = st.columns(3)
+
+                    # ── git commit ────────────────────────────────────────────
                     with col_b:
                         if st.button("git commit", type="primary", use_container_width=True):
                             subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
-                            r = subprocess.run(["git", "commit", "-m", chosen], cwd=repo_path,
-                                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+                            r = subprocess.run(
+                                ["git", "commit", "-m", chosen], cwd=repo_path,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            )
                             if r.returncode == 0:
+                                st.session_state["committed"] = True
                                 st.success("Committed!")
                                 st.code(r.stdout)
                             else:
+                                st.session_state["committed"] = False
                                 st.error(r.stderr)
+
+                    # ── git commit + push ─────────────────────────────────────
+                    with col_c:
+                        if st.button("commit + push", type="primary", use_container_width=True):
+                            subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
+                            r_commit = subprocess.run(
+                                ["git", "commit", "-m", chosen], cwd=repo_path,
+                                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            )
+                            if r_commit.returncode != 0:
+                                st.error(f"Commit failed: {r_commit.stderr}")
+                            else:
+                                st.success("Committed!")
+                                with st.spinner("Pushing..."):
+                                    r_push = subprocess.run(
+                                        ["git", "push"], cwd=repo_path,
+                                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                    )
+                                if r_push.returncode == 0:
+                                    st.session_state["committed"] = True
+                                    st.success("Pushed successfully!")
+                                    st.code(r_push.stdout or r_push.stderr)
+                                else:
+                                    # push 失败常见原因提示
+                                    err = r_push.stderr
+                                    st.error(f"Push failed: {err}")
+                                    if "no upstream" in err or "no tracking" in err.lower():
+                                        branch = subprocess.run(
+                                            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                                            cwd=repo_path, capture_output=True, text=True,
+                                        ).stdout.strip()
+                                        st.info(f"Tip: run `git push --set-upstream origin {branch}` once to set the upstream.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -152,7 +190,6 @@ with tab_review:
         if rev_mode == "From repo (staged)":
             if st.button("Load diff", use_container_width=True, key="load_rev"):
                 try:
-                    subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
                     st.session_state["rev_ctx"] = GitDiffParser(repo_path).parse()
                 except Exception as e:
                     st.error(str(e))
