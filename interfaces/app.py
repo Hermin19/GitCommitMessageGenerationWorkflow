@@ -21,6 +21,29 @@ from mycore.cluster import CommitCluster
 from mycore.reviewer import CodeReviewer
 from mycore.changelog import ChangelogGenerator, SECTION_LABELS
 
+import json
+from pathlib import Path
+
+STYLE_FILE = Path(".git") / "gcmg_style_examples.json"
+
+def load_style_examples(repo: str) -> list:
+    """Load persisted style examples for a repo."""
+    p = Path(repo) / ".git" / "gcmg_style_examples.json"
+    try:
+        if p.exists():
+            return json.loads(p.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    return []
+
+def save_style_examples(repo: str, examples: list) -> None:
+    """Persist style examples inside the repo's .git folder."""
+    p = Path(repo) / ".git" / "gcmg_style_examples.json"
+    try:
+        p.write_text(json.dumps(examples, ensure_ascii=False, indent=2), encoding="utf-8")
+    except Exception:
+        pass
+
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.title("⚙️ Configuration")
@@ -97,6 +120,11 @@ with tab_gen:
                     with st.spinner(f"Calling {backend}/{model}..."):
                         try:
                             gen = CommitMessageGenerator(model=model, backend=backend)
+                            # Inject persisted style examples if available
+                            style_ex = load_style_examples(repo_path)
+                            if style_ex:
+                                gen.set_style_examples(style_ex)
+                                st.caption(f"Style injection: {len(style_ex)} examples loaded from history.")
                             st.session_state["candidates"] = gen.generate_candidates(ctx, k=top_k)
                         except Exception as e:
                             st.error(str(e))
@@ -216,9 +244,9 @@ with tab_review:
                 # Score gauge
                 score_color = "green" if res.score >= 75 else ("orange" if res.score >= 50 else "red")
                 col_s1, col_s2, col_s3 = st.columns(3)
-                col_s1.metric("Score", f"{res.score}/100")
-                col_s2.metric("Status", "APPROVED" if res.approved else "NEEDS WORK")
-                col_s3.metric("Issues", len(res.issues))
+                col_s1.markdown(f"**Score**\n\n`{res.score}/100`")
+                col_s2.markdown(f"**Status**\n\n{'✅ APPROVED' if res.approved else '❌ NEEDS WORK'}")
+                col_s3.markdown(f"**Issues**\n\n`{len(res.issues)}`")
 
                 st.progress(res.score / 100)
                 st.info(res.summary)
@@ -288,10 +316,10 @@ with tab_changelog:
 
             # Stats row
             c1, c2, c3, c4 = st.columns(4)
-            c1.metric("Version", res.version)
-            c2.metric("Date", res.date)
-            c3.metric("Commits", total)
-            c4.metric("Breaking", len(res.breaking_changes))
+            c1.markdown(f"**Version**\n\n`{res.version}`")
+            c2.markdown(f"**Date**\n\n`{res.date}`")
+            c3.markdown(f"**Commits**\n\n`{total}`")
+            c4.markdown(f"**Breaking**\n\n`{len(res.breaking_changes)}`")
 
             st.divider()
 
@@ -348,9 +376,9 @@ with tab_pr:
             res = st.session_state["pr_result"]
 
             c1, c2, c3 = st.columns(3)
-            c1.metric("Commits", res.commit_count)
-            c2.metric("Breaking", "YES ⚠️" if res.breaking else "No")
-            c3.metric("Areas", len(res.affected_areas))
+            c1.markdown(f"**Commits**\n\n`{res.commit_count}`")
+            c2.markdown(f"**Breaking**\n\n{'⚠️ YES' if res.breaking else '`No`'}")
+            c3.markdown(f"**Areas**\n\n`{len(res.affected_areas)}`")
 
             st.divider()
             st.write(f"**Title:** {res.title}")
@@ -404,9 +432,9 @@ with tab_stats:
 
             # ── Overview metrics ──────────────────────────────────────────────
             c1, c2, c3 = st.columns(3)
-            c1.metric("Total Commits", res.total_commits)
-            c2.metric("Contributors", len(res.authors))
-            c3.metric("Date Range", f"{res.date_range[0]} ~ {res.date_range[1]}")
+            c1.markdown(f"**Total Commits**\n\n`{res.total_commits}`")
+            c2.markdown(f"**Contributors**\n\n`{len(res.authors)}`")
+            c3.markdown(f"**Date Range**\n\n`{res.date_range[0]}` ~ `{res.date_range[1]}`")
 
             st.divider()
 
@@ -509,8 +537,8 @@ with tab_cluster:
             cr = st.session_state["cl_result2"]
             msgs = st.session_state.get("hist_msgs", [])
             c1, c2 = st.columns(2)
-            c1.metric("Total commits", len(msgs))
-            c2.metric("Clusters", cr.n_clusters)
+            c1.markdown(f"**Total commits**\n\n`{len(msgs)}`")
+            c2.markdown(f"**Clusters**\n\n`{cr.n_clusters}`")
             st.text(cr.style_summary)
             st.divider()
             for label, name in cr.cluster_names.items():
@@ -524,7 +552,11 @@ with tab_cluster:
             if st.button("Use as style examples in Generate tab"):
                 clusterer = st.session_state.get("clusterer")
                 if clusterer:
-                    st.session_state["style_examples"] = clusterer.get_style_examples(5)
-                    st.success("Style examples saved.")
+                    examples = clusterer.get_style_examples(5)
+                    st.session_state["style_examples"] = examples
+                    save_style_examples(repo_path, examples)
+                    st.success(f"Saved {len(examples)} style examples — will be auto-injected on next Generate.")
+                    for ex in examples:
+                        st.markdown(f"- `{ex}`")
         else:
             st.info("Run clustering on the left.")
