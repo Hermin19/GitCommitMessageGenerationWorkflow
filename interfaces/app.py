@@ -53,8 +53,8 @@ with st.sidebar:
 st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM")
 
-tab_gen, tab_review, tab_changelog, tab_pr, tab_qa, tab_cluster = st.tabs([
-    "Generate Commit", "Code Review", "Changelog", "PR Description", "History Q&A", "History Clusters"
+tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_cluster = st.tabs([
+    "Generate Commit", "Code Review", "Changelog", "PR Description", "Stats", "History Clusters"
 ])
 
 
@@ -377,110 +377,96 @@ with tab_pr:
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# TAB 5 — History Q&A
+# TAB 5 — Stats
 # ══════════════════════════════════════════════════════════════════════════════
-with tab_qa:
-    st.subheader("Git History Q&A")
-    st.caption("Ask natural language questions about this repository's commit history.")
+with tab_stats:
+    st.subheader("Repository Statistics")
+    st.caption("Commit type distribution and most frequently changed files.")
 
-    # Load corpus once per repo_path
-    qa_key = f"qa_engine_{repo_path}"
-    if qa_key not in st.session_state:
-        st.session_state[qa_key] = None
+    col_opt, col_main = st.columns([1, 3], gap="large")
 
-    col_ctrl, col_chat = st.columns([1, 2], gap="large")
-
-    with col_ctrl:
-        qa_max = st.number_input("Max commits to load", 50, 1000, 300, key="qa_max")
-
-        if st.button("Load / Reload History", type="primary", use_container_width=True):
-            with st.spinner("Loading commit history..."):
+    with col_opt:
+        stats_max = st.number_input("Max commits to analyse", 50, 2000, 500, key="stats_max")
+        if st.button("Analyse", type="primary", use_container_width=True):
+            with st.spinner("Analysing git history..."):
                 try:
-                    from mycore import GitHistoryQA
-                    engine = GitHistoryQA(
-                        repo_path=repo_path, model=model, backend=backend,
-                        max_history=int(qa_max),
-                    )
-                    engine.load()
-                    st.session_state[qa_key] = engine
-                    st.session_state["qa_history"] = []
-                    semantic = engine._vectors is not None
-                    st.success(
-                        f"Loaded {engine.corpus_size} commits.  "
-                        f"Retrieval: **{'semantic' if semantic else 'keyword'}**"
-                    )
+                    from mycore import RepoStats
+                    result = RepoStats(repo_path=repo_path).analyse(max_commits=int(stats_max))
+                    st.session_state["stats_result"] = result
                 except Exception as e:
                     st.error(str(e))
 
-        if st.session_state[qa_key]:
-            engine = st.session_state[qa_key]
-            st.metric("Commits loaded", engine.corpus_size)
-            if st.button("Clear conversation", use_container_width=True):
-                engine.reset_conversation()
-                st.session_state["qa_history"] = []
-                st.rerun()
+    with col_main:
+        if "stats_result" not in st.session_state:
+            st.info("Click Analyse to load statistics.")
+        else:
+            res = st.session_state["stats_result"]
 
-        st.divider()
-        st.write("**Example questions:**")
-        examples = [
-            "What features were added recently?",
-            "Which files were changed most often?",
-            "Were there any breaking changes?",
-            "What bug fixes were made last week?",
-            "Who made the most commits?",
-        ]
-        for ex in examples:
-            if st.button(ex, key=f"ex_{ex[:20]}", use_container_width=True):
-                st.session_state["qa_prefill"] = ex
+            # ── Overview metrics ──────────────────────────────────────────────
+            c1, c2, c3 = st.columns(3)
+            c1.metric("Total Commits", res.total_commits)
+            c2.metric("Contributors", len(res.authors))
+            c3.metric("Date Range", f"{res.date_range[0]} ~ {res.date_range[1]}")
 
-    with col_chat:
-        # Render conversation history
-        if "qa_history" not in st.session_state:
-            st.session_state["qa_history"] = []
+            st.divider()
 
-        for msg in st.session_state["qa_history"]:
-            with st.chat_message(msg["role"]):
-                st.markdown(msg["content"])
-                if msg.get("sources"):
-                    with st.expander("Sources", expanded=False):
-                        for s in msg["sources"]:
-                            st.caption(s)
+            # ── Commit type distribution ──────────────────────────────────────
+            st.write("**Commit Type Distribution**")
 
-        # Input
-        prefill = st.session_state.pop("qa_prefill", "")
-        question = st.chat_input("Ask about this repository...", key="qa_input")
-        if not question and prefill:
-            question = prefill
+            try:
+                import pandas as pd
+                import altair as alt
 
-        if question:
-            if not st.session_state[qa_key]:
-                st.warning("Please load the history first.")
-            else:
-                # Show user message
-                with st.chat_message("user"):
-                    st.markdown(question)
-                st.session_state["qa_history"].append({"role": "user", "content": question})
+                type_df = pd.DataFrame(
+                    list(res.type_distribution.items()),
+                    columns=["Type", "Count"]
+                ).sort_values("Count", ascending=False)
+                type_df["Percentage"] = (type_df["Count"] / res.total_commits * 100).round(1)
 
-                # Get answer
-                with st.chat_message("assistant"):
-                    with st.spinner("Thinking..."):
-                        try:
-                            result = st.session_state[qa_key].ask(question)
-                            st.markdown(result.answer)
-                            if result.sources:
-                                with st.expander("Sources", expanded=False):
-                                    for s in result.sources[:6]:
-                                        st.caption(s)
-                            st.session_state["qa_history"].append({
-                                "role": "assistant",
-                                "content": result.answer,
-                                "sources": result.sources[:6],
-                            })
-                        except Exception as e:
-                            st.error(str(e))
+                chart = alt.Chart(type_df).mark_bar().encode(
+                    x=alt.X("Count:Q", title="Number of Commits"),
+                    y=alt.Y("Type:N", sort="-x", title=""),
+                    color=alt.Color("Type:N", legend=None),
+                    tooltip=["Type", "Count", "Percentage"],
+                ).properties(height=max(180, len(type_df) * 28))
+                st.altair_chart(chart, use_container_width=True)
+
+            except ImportError:
+                # Fallback: plain table
+                total = res.total_commits or 1
+                rows = []
+                for t, cnt in res.type_distribution.items():
+                    bar = "#" * int(cnt / total * 30)
+                    rows.append({"Type": t, "Count": cnt,
+                                 "Bar": bar, "%": f"{cnt/total*100:.1f}%"})
+                import pandas as pd
+                st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+
+            st.divider()
+
+            # ── Top changed files ─────────────────────────────────────────────
+            st.write("**Top 10 Most Changed Files**")
+
+            if res.top_files:
+                try:
+                    import pandas as pd
+                    import altair as alt
+
+                    file_df = pd.DataFrame(res.top_files, columns=["File", "Changes"])
+
+                    chart2 = alt.Chart(file_df).mark_bar(color="#f4a261").encode(
+                        x=alt.X("Changes:Q", title="Number of Changes"),
+                        y=alt.Y("File:N", sort="-x", title=""),
+                        tooltip=["File", "Changes"],
+                    ).properties(height=max(200, len(file_df) * 28))
+                    st.altair_chart(chart2, use_container_width=True)
+
+                except ImportError:
+                    import pandas as pd
+                    file_df = pd.DataFrame(res.top_files, columns=["File", "Changes"])
+                    st.dataframe(file_df, use_container_width=True, hide_index=True)
 
 
-# ══════════════════════════════════════════════════════════════════════════════
 # TAB 6 — History Clusters
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_cluster:

@@ -20,6 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from mycore import (
     GitDiffParser, CommitMessageGenerator, CommitValidator,
     CodeReviewer, ChangelogGenerator, PRDescriptionGenerator, GitHistoryQA,
+    RepoStats,
 )
 
 app = typer.Typer(
@@ -238,7 +239,7 @@ def pr(
         table.add_column("", style="dim", width=2)
         table.add_column("")
         for c in result.changes:
-            table.add_row("•", c)
+            table.add_row("-", c)
         console.print(table)
 
     if result.affected_areas:
@@ -257,54 +258,67 @@ def pr(
 
 
 # ══════════════════════════════════════════════════════════════════════════════
-# ask
+# stats
 # ══════════════════════════════════════════════════════════════════════════════
 @app.command()
-def ask(
+def stats(
     repo: str = typer.Option(".", "--repo", "-r", help="Path to git repository"),
-    model: Optional[str] = typer.Option(None, "--model", "-m", help="LLM model name"),
-    backend: Optional[str] = typer.Option(None, "--backend", "-b", help="openai | anthropic | ollama"),
-    max_history: int = typer.Option(300, "--max-history", help="Max commits to load"),
-    question: Optional[str] = typer.Argument(None, help="Question to ask (omit for interactive mode)"),
+    max_commits: int = typer.Option(500, "--max", help="Max commits to analyse"),
 ):
-    """Ask natural language questions about the repository's git history."""
-    qa = GitHistoryQA(repo_path=repo, model=model, backend=backend, max_history=max_history)
-    console.print(f"[dim]backend=[bold]{qa.backend}[/bold]  model=[bold]{qa.model}[/bold][/dim]")
+    """Show repository statistics: commit type distribution and top changed files."""
+    analyser = RepoStats(repo_path=repo)
 
-    with console.status("[bold green]Loading commit history..."):
-        qa.load()
+    with console.status("[bold green]Analysing git history..."):
+        result = analyser.analyse(max_commits=max_commits)
 
-    semantic = qa._vectors is not None
-    console.print(
-        f"[green]Loaded {qa.corpus_size} commits.[/green]  "
-        f"Retrieval: [bold]{'semantic' if semantic else 'keyword'}[/bold]"
-    )
+    # ── Header ────────────────────────────────────────────────────────────────
+    console.print(Panel(
+        f"[bold]Total commits:[/bold]  {result.total_commits}\n"
+        f"[bold]Date range:[/bold]    {result.date_range[0]}  ->  {result.date_range[1]}\n"
+        f"[bold]Contributors:[/bold]  {len(result.authors)}",
+        title="Repository Overview", border_style="cyan",
+    ))
 
-    if question:
-        with console.status("[bold green]Thinking..."):
-            result = qa.ask(question)
-        console.print(Panel(result.answer, title="Answer", border_style="green"))
-        if result.sources:
-            console.print("[dim]Sources:[/dim]")
-            for s in result.sources[:5]:
-                console.print(f"  [dim]{s}[/dim]")
-        return
+    # ── Commit type distribution ──────────────────────────────────────────────
+    type_table = Table(title="Commit Type Distribution", show_lines=False)
+    type_table.add_column("Type",    style="bold cyan", width=12)
+    type_table.add_column("Count",   justify="right", width=8)
+    type_table.add_column("Bar",     min_width=30)
+    type_table.add_column("%",       justify="right", width=7)
 
-    console.print("[bold cyan]Interactive mode[/bold cyan] — type your question, or 'quit' to exit.\n")
-    while True:
-        try:
-            q = typer.prompt("You")
-        except (EOFError, KeyboardInterrupt):
-            break
-        if q.strip().lower() in ("quit", "exit", "q"):
-            break
-        with console.status("[bold green]Thinking..."):
-            result = qa.ask(q)
-        console.print(Panel(result.answer, title="Assistant", border_style="cyan"))
-        if result.sources:
-            console.print("[dim]Based on: " + " | ".join(
-                s.split("] ")[0].strip("[") for s in result.sources[:4]
-            ) + "[/dim]\n")
+    total = result.total_commits or 1
+    max_count = max(result.type_distribution.values(), default=1)
+    bar_width = 28
+
+    TYPE_COLORS = {
+        "feat": "green", "fix": "red", "docs": "blue", "style": "magenta",
+        "refactor": "yellow", "perf": "cyan", "test": "white",
+        "chore": "dim", "ci": "bright_blue", "build": "orange3",
+        "revert": "bright_red", "other": "grey50",
+    }
+    for t, count in result.type_distribution.items():
+        pct = count / total * 100
+        filled = int(count / max_count * bar_width)
+        color = TYPE_COLORS.get(t, "white")
+        bar = f"[{color}]" + "#" * filled + "[/{color}]" + "-" * (bar_width - filled)
+        type_table.add_row(t, str(count), bar, f"{pct:.1f}%")
+
+    console.print(type_table)
+
+    # ── Top changed files ─────────────────────────────────────────────────────
+    file_table = Table(title="Top 10 Most Changed Files", show_lines=False)
+    file_table.add_column("Rank",   style="dim",  width=5)
+    file_table.add_column("File",   style="bold", min_width=35)
+    file_table.add_column("Changes", justify="right", width=9)
+    file_table.add_column("Bar",    min_width=25)
+
+    max_file = result.top_files[0][1] if result.top_files else 1
+    for rank, (filepath, count) in enumerate(result.top_files, 1):
+        filled = int(count / max_file * 24)
+        bar = "[yellow]" + "#" * filled + "[/yellow]" + "-" * (24 - filled)
+        file_table.add_row(str(rank), filepath, str(count), bar)
+
+    console.print(file_table)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

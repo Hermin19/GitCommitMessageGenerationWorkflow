@@ -201,15 +201,19 @@ class GitHistoryQA:
         return [r for _, r in scored[:top_k]]
 
     def _try_build_vectors(self):
-        """Try to build semantic vectors — silently skip if deps unavailable."""
+        """Try to build semantic vectors — silently skip if deps unavailable or model unreachable."""
         try:
             from sentence_transformers import SentenceTransformer
             import numpy as np
-            model = SentenceTransformer("all-MiniLM-L6-v2")
+            # Set a short timeout so network failures fail fast
+            import os
+            os.environ.setdefault("SENTENCE_TRANSFORMERS_HOME",
+                                  str(Path.home() / ".cache" / "sentence_transformers"))
+            model = SentenceTransformer("all-MiniLM-L6-v2", local_files_only=True)
             texts = [c.searchable_text() for c in self._corpus]
             self._vectors = model.encode(texts, show_progress_bar=False)
             self._st_model = model
-        except ImportError:
+        except Exception:
             pass  # Keyword fallback will be used
 
     def _semantic_retrieve(self, question: str, top_k: int) -> List[CommitRecord]:
