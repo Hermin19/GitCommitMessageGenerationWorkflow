@@ -105,16 +105,10 @@ with tab_gen:
                     validator = CommitValidator()
                     for i, msg in enumerate(st.session_state["candidates"]):
                         res = validator.validate(msg)
+                        badge = "✅" if res.valid else "❌"
+                        fix_hint = f"  \n⚠️ `{res.suggested_fix}`" if not res.valid and res.suggested_fix else ""
                         with st.container(border=True):
-                            c1, c2 = st.columns([6, 1])
-                            with c1:
-                                st.code(msg, language=None)
-                            with c2:
-                                st.success("OK") if res.valid else st.error("FAIL")
-                            if not res.valid:
-                                st.caption(f"Issues: {'; '.join(res.errors)}")
-                                if res.suggested_fix:
-                                    st.caption(f"Fix: `{res.suggested_fix}`")
+                            st.markdown(f"{badge} `{msg}`{fix_hint}")
                             if st.button("Use this", key=f"use_{i}"):
                                 st.session_state["chosen"] = msg if res.valid else (res.suggested_fix or msg)
 
