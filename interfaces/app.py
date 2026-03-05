@@ -1,285 +1,348 @@
 """Streamlit WebUI for git-commit-gen."""
 from __future__ import annotations
-import sys
-import os
+import sys, os, subprocess
 from pathlib import Path
 
-# 确保通过 `streamlit run` 运行时 mycore 可导入`
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import streamlit as st
 
-# ── 页面配置 ───────────────────────────────────────────────────────────────
 st.set_page_config(
-    page_title="Git Commit Generator",
+    page_title="Git Workflow Assistant",
     page_icon="🔀",
     layout="wide",
     initial_sidebar_state="expanded",
 )
 
-# ── 导入 ( 路径修复后 ) ──────────────────────────────────────────────────
 from mycore.parser import GitDiffParser
 from mycore.generator import CommitMessageGenerator
 from mycore.validator import CommitValidator
 from mycore.cluster import CommitCluster
+from mycore.reviewer import CodeReviewer
+from mycore.changelog import ChangelogGenerator, SECTION_LABELS
 
-# ── 侧边栏: 配置 ────────────────────────────────────────────────────
+# ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
     st.title("⚙️ Configuration")
 
     st.subheader("LLM Backend")
     backend = st.selectbox("Backend", ["openai", "anthropic", "ollama"], index=0)
-
-    model_defaults = {
-        "openai": "deepseek-chat",
-        "anthropic": "claude-3-5-haiku-20241022",
-        "ollama": "llama3",
-    }
+    model_defaults = {"openai": "deepseek-chat", "anthropic": "claude-3-5-haiku-20241022", "ollama": "llama3"}
     model = st.text_input("Model", value=model_defaults[backend])
 
     st.subheader("API Keys")
-    api_key = st.text_input(
-        "API Key (or set env var)",
-        value=os.getenv("OPENAI_API_KEY", ""),
-        type="password",
-    )
-    base_url = st.text_input(
-        "Base URL (for DeepSeek / custom)",
-        value=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"),
-    )
-
+    api_key = st.text_input("API Key", value=os.getenv("OPENAI_API_KEY", ""), type="password")
+    base_url = st.text_input("Base URL", value=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"))
     if api_key:
         os.environ["OPENAI_API_KEY"] = api_key
     if base_url:
         os.environ["OPENAI_BASE_URL"] = base_url
 
     st.divider()
-    st.subheader("Generation")
-    top_k = st.slider("Candidates (top-k)", 1, 5, 3)
+    st.subheader("Repository")
+    repo_path = st.text_input("Repo path", value=".")
+    if st.button("git add .", use_container_width=True):
+        subprocess.run(["git", "add", "."], cwd=repo_path,
+                       capture_output=True)
+        st.toast("Staged all changes.")
 
     st.divider()
-    st.subheader("Repo Path")
-    repo_path = st.text_input("Repository path", value=".")
+    top_k = st.slider("Candidates (top-k)", 1, 5, 3)
 
-# ── 主页面 ───────────────────────────────────────────────────────────────
-st.title("🔀 Git Commit Generator")
-st.caption("diff → LLM → Conventional Commits")
+# ── Title ─────────────────────────────────────────────────────────────────────
+st.title("🔀 Git Workflow Assistant")
+st.caption("Commit generation · Code review · Changelog — powered by LLM")
 
-tab_generate, tab_cluster = st.tabs(["Generate Commit", "History Clusters"])
+tab_gen, tab_review, tab_changelog, tab_cluster = st.tabs([
+    "Generate Commit", "Code Review", "Changelog", "History Clusters"
+])
 
-# ════════════════════════════════════════════════════════
-# TAB 1 — 生成（generate）
-# ════════════════════════════════════════════════════════
-with tab_generate:
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 1 — Generate Commit
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_gen:
     col_left, col_right = st.columns([1, 1], gap="large")
 
-    # ── Left: diff input ──────────────────────────────────
     with col_left:
-        st.subheader("📄 Diff Input")
-
-        input_mode = st.radio(
-            "Source", ["From repo (staged)", "Paste diff manually"],
-            horizontal=True,
-        )
-
-        diff_text = ""
+        st.subheader("Diff Input")
+        input_mode = st.radio("Source", ["From repo (staged)", "Paste diff manually"], horizontal=True)
 
         if input_mode == "From repo (staged)":
-            if st.button("Load diff from repo", use_container_width=True):
+            if st.button("Load diff from repo", use_container_width=True, key="load_gen"):
                 try:
-                    import subprocess
-                    subprocess.run(["git", "add", "."], cwd=repo_path)
-                    parser = GitDiffParser(repo_path)
-                    ctx = parser.parse()
-                    st.session_state["ctx"] = ctx
-                    st.session_state["diff_text"] = ctx.raw_diff
+                    subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True) #点load diff的适合默认先add
+                    ctx = GitDiffParser(repo_path).parse()
+                    st.session_state["gen_ctx"] = ctx
                 except Exception as e:
-                    st.error(f"Failed to load diff: {e}")
-
-            if "ctx" in st.session_state:
-                ctx = st.session_state["ctx"]
-                st.success(f"Branch: `{ctx.branch}` | {ctx.stats or 'no stats'}")
-                st.code(ctx.raw_diff[:3000] + ("..." if len(ctx.raw_diff) > 3000 else ""),
-                        language="diff")
+                    st.error(str(e))
+            if "gen_ctx" in st.session_state:
+                ctx = st.session_state["gen_ctx"]
+                st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}")
+                st.code(ctx.raw_diff[:3000] + ("..." if len(ctx.raw_diff) > 3000 else ""), language="diff")
         else:
-            pasted = st.text_area(
-                "Paste your diff here",
-                height=300,
-                placeholder="diff --git a/foo.py b/foo.py\n...",
-            )
+            pasted = st.text_area("Paste diff", height=280, placeholder="diff --git a/foo.py ...")
             if pasted.strip():
-                parser = GitDiffParser()
-                ctx = parser.parse_from_string(pasted)
-                st.session_state["ctx"] = ctx
+                st.session_state["gen_ctx"] = GitDiffParser().parse_from_string(pasted)
 
-    # ── 右侧：生成 & 校验 ────────────────────────
     with col_right:
-        st.subheader("🤖 Generated Messages")
-
-        if "ctx" not in st.session_state:
-            st.info("Load or paste a diff on the left to get started.")
+        st.subheader("Generated Messages")
+        if "gen_ctx" not in st.session_state:
+            st.info("Load or paste a diff on the left.")
         else:
-            ctx = st.session_state["ctx"]
-
+            ctx = st.session_state["gen_ctx"]
             if ctx.is_empty:
-                st.warning("Diff is empty — nothing to generate.")
+                st.warning("Empty diff.")
             else:
-                if st.button("Generate", type="primary", use_container_width=True):
+                if st.button("Generate", type="primary", use_container_width=True, key="btn_gen"):
                     with st.spinner(f"Calling {backend}/{model}..."):
                         try:
                             gen = CommitMessageGenerator(model=model, backend=backend)
-                            candidates = gen.generate_candidates(ctx, k=top_k)
-                            st.session_state["candidates"] = candidates
+                            st.session_state["candidates"] = gen.generate_candidates(ctx, k=top_k)
                         except Exception as e:
-                            st.error(f"LLM error: {e}")
+                            st.error(str(e))
 
                 if "candidates" in st.session_state:
                     validator = CommitValidator()
-                    candidates = st.session_state["candidates"]
-
-                    st.write("**Select a commit message:**")
-                    for i, msg in enumerate(candidates):
-                        result = validator.validate(msg)
+                    for i, msg in enumerate(st.session_state["candidates"]):
+                        res = validator.validate(msg)
                         with st.container(border=True):
                             c1, c2 = st.columns([6, 1])
                             with c1:
                                 st.code(msg, language=None)
                             with c2:
-                                if result.valid:
-                                    st.success("OK")
-                                else:
-                                    st.error("FAIL")
+                                st.success("OK") if res.valid else st.error("FAIL")
+                            if not res.valid:
+                                st.caption(f"Issues: {'; '.join(res.errors)}")
+                                if res.suggested_fix:
+                                    st.caption(f"Fix: `{res.suggested_fix}`")
+                            if st.button("Use this", key=f"use_{i}"):
+                                st.session_state["chosen"] = msg if res.valid else (res.suggested_fix or msg)
 
-                            if not result.valid:
-                                st.caption(f"Issues: {'; '.join(result.errors)}")
-                                if result.suggested_fix:
-                                    st.caption(f"Suggested fix: `{result.suggested_fix}`")
+                if "chosen" in st.session_state:
+                    st.divider()
+                    chosen = st.session_state["chosen"]
+                    st.success(f"Selected: `{chosen}`")
+                    col_a, col_b = st.columns(2)
+                    with col_b:
+                        if st.button("git commit", type="primary", use_container_width=True):
+                            subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
+                            r = subprocess.run(["git", "commit", "-m", chosen], cwd=repo_path,
+                                               capture_output=True, text=True, encoding="utf-8", errors="replace")
+                            if r.returncode == 0:
+                                st.success("Committed!")
+                                st.code(r.stdout)
+                            else:
+                                st.error(r.stderr)
 
-                            if st.button(f"Use this", key=f"use_{i}"):
-                                final = msg if result.valid else (result.suggested_fix or msg)
-                                st.session_state["chosen"] = final
 
-                    if "chosen" in st.session_state:
-                        st.divider()
-                        chosen = st.session_state["chosen"]
-                        st.success(f"Selected: `{chosen}`")
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 2 — Code Review
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_review:
+    st.subheader("LLM Code Review")
+    st.caption("Get quality feedback on your staged changes before committing.")
 
-                        col_a, col_b = st.columns(2)
-                        with col_a:
-                            if st.button("Copy to clipboard", use_container_width=True):
-                                st.write(
-                                    f'<script>navigator.clipboard.writeText("{chosen}")</script>',
-                                    unsafe_allow_html=True,
-                                )
-                                st.toast("Copied!")
-                        with col_b:
-                            if st.button("git commit", type="primary", use_container_width=True):
-                                import subprocess
-                                #先git add.再commit
-                                #subprocess.run(["git", "add", "."], cwd=repo_path)
-                                result = subprocess.run(
-                                    ["git", "commit", "-m", chosen],
-                                    cwd=repo_path,
-                                    capture_output=True,
-                                    text=True,
-                                    encoding="utf-8",
-                                    errors="replace",
-                                )
-                                if result.returncode == 0:
-                                    st.success("Committed successfully!")
-                                    st.code(result.stdout)
-                                else:
-                                    st.error(result.stderr)
+    col_l, col_r = st.columns([1, 1], gap="large")
 
-# ════════════════════════════════════════════════════════
-# TAB 2 — 聚类历史
-# ════════════════════════════════════════════════════════
-with tab_cluster:
-    st.subheader("🧩 Commit History Clusters")
-    st.caption("Semantic clustering of your repo's commit history to identify style patterns.")
-    #对仓库提交历史进行语义聚类，以识别编程风格。
+    with col_l:
+        st.write("**Diff Input**")
+        rev_mode = st.radio("Source", ["From repo (staged)", "Paste diff manually"],
+                            horizontal=True, key="rev_mode")
+        if rev_mode == "From repo (staged)":
+            if st.button("Load diff", use_container_width=True, key="load_rev"):
+                try:
+                    subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
+                    st.session_state["rev_ctx"] = GitDiffParser(repo_path).parse()
+                except Exception as e:
+                    st.error(str(e))
+            if "rev_ctx" in st.session_state:
+                ctx = st.session_state["rev_ctx"]
+                st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}")
+                st.code(ctx.raw_diff[:2000] + ("..." if len(ctx.raw_diff) > 2000 else ""), language="diff")
+        else:
+            pasted_rev = st.text_area("Paste diff", height=260, key="rev_paste")
+            if pasted_rev.strip():
+                st.session_state["rev_ctx"] = GitDiffParser().parse_from_string(pasted_rev)
 
-    col_opt, col_res = st.columns([1, 2], gap="large")
+    with col_r:
+        st.write("**Review Result**")
+        if "rev_ctx" not in st.session_state:
+            st.info("Load or paste a diff on the left.")
+        else:
+            ctx = st.session_state["rev_ctx"]
+            if st.button("Run Review", type="primary", use_container_width=True):
+                with st.spinner("Reviewing with LLM..."):
+                    try:
+                        result = CodeReviewer(model=model, backend=backend).review(ctx)
+                        st.session_state["review_result"] = result
+                    except Exception as e:
+                        st.error(str(e))
+
+            if "review_result" in st.session_state:
+                res = st.session_state["review_result"]
+
+                # Score gauge
+                score_color = "green" if res.score >= 75 else ("orange" if res.score >= 50 else "red")
+                col_s1, col_s2, col_s3 = st.columns(3)
+                col_s1.metric("Score", f"{res.score}/100")
+                col_s2.metric("Status", "APPROVED" if res.approved else "NEEDS WORK")
+                col_s3.metric("Issues", len(res.issues))
+
+                st.progress(res.score / 100)
+                st.info(res.summary)
+
+                if res.issues:
+                    st.divider()
+                    st.write("**Issues Found**")
+                    # Group by severity
+                    for sev, label, icon in [
+                        ("error",   "Errors",   "🔴"),
+                        ("warning", "Warnings", "🟡"),
+                        ("info",    "Info",     "🔵"),
+                    ]:
+                        group = [i for i in res.issues if i.severity == sev]
+                        if not group:
+                            continue
+                        st.write(f"{icon} **{label}** ({len(group)})")
+                        for issue in group:
+                            with st.expander(f"[{issue.category}] {issue.file} — {issue.description[:60]}..."):
+                                st.write(f"**Description:** {issue.description}")
+                                if issue.suggestion:
+                                    st.write(f"**Suggestion:** {issue.suggestion}")
+                else:
+                    st.success("No issues found. Code looks good!")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 3 — Changelog
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_changelog:
+    st.subheader("Changelog Generator")
+    st.caption("Generate structured CHANGELOG.md from your git commit history.")
+
+    col_opt, col_out = st.columns([1, 2], gap="large")
 
     with col_opt:
-        history_n = st.number_input("Commits to analyse", min_value=10, max_value=500, value=50)
-        n_clusters_override = st.number_input(
-            "Clusters (0 = auto)", min_value=0, max_value=20, value=0
-        )
+        cl_version = st.text_input("Version", value="Unreleased", key="cl_version")
+        cl_since = st.text_input("Since tag/ref (optional)", placeholder="v1.0.0", key="cl_since")
+        cl_until = st.text_input("Until tag/ref (optional)", placeholder="HEAD", key="cl_until")
+        cl_max = st.number_input("Max commits", min_value=10, max_value=500, value=100, key="cl_max")
 
-        use_semantic = st.checkbox(
-            "Semantic clustering (requires sentence-transformers)",
-            value=False,
-        )
+        col_b1, col_b2 = st.columns(2)
+        run_preview = col_b1.button("Preview", use_container_width=True, key="cl_preview")
+        run_save = col_b2.button("Save CHANGELOG.md", type="primary", use_container_width=True, key="cl_save")
 
-        if st.button("Run clustering", type="primary", use_container_width=True):
-            with st.spinner("Reading history..."):
+        if run_preview or run_save:
+            with st.spinner("Reading git history..."):
                 try:
-                    import subprocess
-                    result = subprocess.run(
-                        ["git", "log", f"--max-count={history_n}", "--pretty=format:%s"],
-                        cwd=repo_path,
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
+                    gen = ChangelogGenerator(repo_path)
+                    result = gen.generate(
+                        version=cl_version,
+                        since=cl_since or None,
+                        until=cl_until or None,
+                        max_commits=int(cl_max),
                     )
-                    messages = [l for l in result.stdout.splitlines() if l.strip()]
-                    st.session_state["history_messages"] = messages
+                    st.session_state["cl_result"] = result
+                    if run_save:
+                        path = gen.save(result)
+                        st.success(f"Saved to `{path}`")
                 except Exception as e:
-                    st.error(f"Failed to read history: {e}")
+                    st.error(str(e))
 
-            if "history_messages" in st.session_state:
-                messages = st.session_state["history_messages"]
-                with st.spinner("Clustering..."):
-                    try:
-                        k = n_clusters_override if n_clusters_override > 0 else None
-                        clusterer = CommitCluster(n_clusters=k)
+    with col_out:
+        if "cl_result" in st.session_state:
+            res = st.session_state["cl_result"]
+            total = sum(len(v) for v in res.sections.values())
 
-                        if not use_semantic:
-                            # 强制使用关键词 fallback 模式
-                            clusterer._fit_keyword_fallback = clusterer._fit_keyword_fallback
-                            clusterer._messages = [m.strip() for m in messages if m.strip()]
-                            clusterer._fit_keyword_fallback()
-                        else:
-                            clusterer.fit(messages)
-
-                        cluster_result = clusterer.get_result()
-                        st.session_state["cluster_result"] = cluster_result
-                        st.session_state["clusterer"] = clusterer
-                    except Exception as e:
-                        st.error(f"Clustering error: {e}")
-
-    with col_res:
-        if "cluster_result" in st.session_state:
-            cr = st.session_state["cluster_result"]
-            messages_all = st.session_state.get("history_messages", [])
-
-            st.metric("Total commits", len(messages_all))
-            st.metric("Clusters found", cr.n_clusters)
+            # Stats row
+            c1, c2, c3, c4 = st.columns(4)
+            c1.metric("Version", res.version)
+            c2.metric("Date", res.date)
+            c3.metric("Commits", total)
+            c4.metric("Breaking", len(res.breaking_changes))
 
             st.divider()
+
+            # Section breakdown
+            if res.sections:
+                st.write("**Section Breakdown**")
+                for type_key, label in [
+                    (k, SECTION_LABELS.get(k, k)) for k in res.sections
+                ]:
+                    entries = res.sections[type_key]
+                    with st.expander(f"**{label}** ({len(entries)})"):
+                        for e in entries:
+                            scope_str = f"**{e.scope}**: " if e.scope else ""
+                            breaking_str = " ⚠️ BREAKING" if e.breaking else ""
+                            st.markdown(f"- {scope_str}{e.subject}{breaking_str} `[{e.commit_hash}]`")
+
+            st.divider()
+            st.write("**Markdown Preview**")
+            st.code(res.markdown, language="markdown")
+        else:
+            st.info("Configure options and click Preview or Save.")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 4 — History Clusters
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_cluster:
+    st.subheader("Commit History Clusters")
+    st.caption("Semantic clustering of commit history to identify style patterns.")
+
+    col_opt2, col_res2 = st.columns([1, 2], gap="large")
+
+    with col_opt2:
+        history_n = st.number_input("Commits to analyse", 10, 500, 50, key="cl_n")
+        n_clusters_override = st.number_input("Clusters (0=auto)", 0, 20, 0, key="cl_k")
+        use_semantic = st.checkbox("Semantic clustering (requires sentence-transformers)", value=False)
+
+        if st.button("Run clustering", type="primary", use_container_width=True, key="cl_run"):
+            with st.spinner("Reading & clustering..."):
+                try:
+                    r = subprocess.run(
+                        ["git", "log", f"--max-count={history_n}", "--pretty=format:%s"],
+                        cwd=repo_path, capture_output=True, text=True,
+                        encoding="utf-8", errors="replace",
+                    )
+                    messages = [l for l in r.stdout.splitlines() if l.strip()]
+                    st.session_state["hist_msgs"] = messages
+
+                    k = n_clusters_override if n_clusters_override > 0 else None
+                    clusterer = CommitCluster(n_clusters=k)
+                    if use_semantic:
+                        clusterer.fit(messages)
+                    else:
+                        clusterer._messages = [m.strip() for m in messages if m.strip()]
+                        clusterer._fit_keyword_fallback()
+
+                    st.session_state["cl_result2"] = clusterer.get_result()
+                    st.session_state["clusterer"] = clusterer
+                except Exception as e:
+                    st.error(str(e))
+
+    with col_res2:
+        if "cl_result2" in st.session_state:
+            cr = st.session_state["cl_result2"]
+            msgs = st.session_state.get("hist_msgs", [])
+            c1, c2 = st.columns(2)
+            c1.metric("Total commits", len(msgs))
+            c2.metric("Clusters", cr.n_clusters)
             st.text(cr.style_summary)
-
             st.divider()
-            st.write("**Cluster breakdown:**")
-
             for label, name in cr.cluster_names.items():
-                members = [m for m, l in zip(messages_all, cr.labels) if l == label]
-                with st.expander(f"[{name}]  — {len(members)} commits"):
+                members = [m for m, l in zip(msgs, cr.labels) if l == label]
+                with st.expander(f"[{name}] — {len(members)} commits"):
                     for m in members[:15]:
                         st.markdown(f"- `{m}`")
                     if len(members) > 15:
-                        st.caption(f"... and {len(members) - 15} more")
-
+                        st.caption(f"...and {len(members)-15} more")
             st.divider()
-            if st.button("Use style examples in next generation"):
+            if st.button("Use as style examples in Generate tab"):
                 clusterer = st.session_state.get("clusterer")
                 if clusterer:
-                    examples = clusterer.get_style_examples(n=5)
-                    st.session_state["style_examples"] = examples
-                    st.success("Style examples saved! They will be used in the next generation.")
-                    for ex in examples:
-                        st.markdown(f"- `{ex}`")
+                    st.session_state["style_examples"] = clusterer.get_style_examples(5)
+                    st.success("Style examples saved.")
         else:
-            st.info("Run clustering on the left to see results here.")
+            st.info("Run clustering on the left.")

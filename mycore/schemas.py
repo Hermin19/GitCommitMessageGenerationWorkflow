@@ -34,8 +34,56 @@ class ValidationResult:
 @dataclass
 class ClusterResult:
     """Output from CommitCluster."""
-    labels: List[int]                        # cluster label per commit
-    representatives: List[str]              # one representative per cluster
-    cluster_names: Dict[int, str]           # cluster_id -> inferred label
+    labels: List[int]
+    representatives: List[str]
+    cluster_names: Dict[int, str]
     n_clusters: int
-    style_summary: str                      # human-readable style description
+    style_summary: str
+
+
+@dataclass
+class ReviewIssue:
+    """A single issue found during code review."""
+    severity: str          # "error" | "warning" | "info"
+    category: str          # "bug" | "security" | "style" | "performance" | "todo"
+    file: str
+    description: str
+    suggestion: str = ""
+
+
+@dataclass
+class ReviewResult:
+    """Output from CodeReviewer."""
+    summary: str
+    issues: List[ReviewIssue] = field(default_factory=list)
+    score: int = 0         # 0-100 overall quality score
+    approved: bool = False
+
+    @property
+    def errors(self) -> List[ReviewIssue]:
+        return [i for i in self.issues if i.severity == "error"]
+
+    @property
+    def warnings(self) -> List[ReviewIssue]:
+        return [i for i in self.issues if i.severity == "warning"]
+
+
+@dataclass
+class ChangelogEntry:
+    """A single parsed commit entry for changelog."""
+    commit_hash: str
+    commit_type: str       # feat, fix, docs, etc.
+    scope: str
+    subject: str
+    breaking: bool = False
+    raw_message: str = ""
+
+
+@dataclass
+class ChangelogResult:
+    """Output from ChangelogGenerator."""
+    version: str
+    date: str
+    sections: Dict[str, List[ChangelogEntry]]   # type -> entries
+    markdown: str                                # final rendered markdown
+    breaking_changes: List[ChangelogEntry] = field(default_factory=list)
