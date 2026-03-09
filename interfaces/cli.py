@@ -56,10 +56,14 @@ def generate(
         console.print("[yellow]No changes detected.[/yellow]")
         raise typer.Exit(1)
 
+    ratio_str = ""
+    if ctx.compression_ratio > 0:
+        ratio_str = f"\n[bold]Tokens:[/bold]  ~{ctx.token_estimate} (compressed {ctx.compression_ratio:.0%})"
     console.print(Panel(
         f"[bold]Branch:[/bold] {ctx.branch}\n"
         f"[bold]Files:[/bold]  {', '.join(ctx.files_changed) or 'unknown'}\n"
-        f"[bold]Stats:[/bold]  {ctx.stats or 'unknown'}",
+        f"[bold]Stats:[/bold]  {ctx.stats or 'unknown'}"
+        + ratio_str,
         title="Diff Summary", border_style="dim",
     ))
 

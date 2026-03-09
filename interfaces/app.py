@@ -100,7 +100,9 @@ with tab_gen:
                     st.error(str(e))
             if "gen_ctx" in st.session_state:
                 ctx = st.session_state["gen_ctx"]
-                st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}")
+                ratio_info = (f" · compressed **{ctx.compression_ratio:.0%}** · ~{ctx.token_estimate} tokens"
+                              if ctx.compression_ratio > 0 else f" · ~{ctx.token_estimate} tokens")
+                st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}{ratio_info}")
                 st.code(ctx.raw_diff[:3000] + ("..." if len(ctx.raw_diff) > 3000 else ""), language="diff")
         else:
             pasted = st.text_area("Paste diff", height=280, placeholder="diff --git a/foo.py ...")
@@ -217,7 +219,9 @@ with tab_review:
                     st.error(str(e))
             if "rev_ctx" in st.session_state:
                 ctx = st.session_state["rev_ctx"]
-                st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}")
+                ratio_info = (f" · compressed **{ctx.compression_ratio:.0%}** · ~{ctx.token_estimate} tokens"
+                              if ctx.compression_ratio > 0 else f" · ~{ctx.token_estimate} tokens")
+                st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}{ratio_info}")
                 st.code(ctx.raw_diff[:2000] + ("..." if len(ctx.raw_diff) > 2000 else ""), language="diff")
         else:
             pasted_rev = st.text_area("Paste diff", height=260, key="rev_paste")

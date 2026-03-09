@@ -7,14 +7,27 @@ from typing import List, Optional, Dict
 @dataclass
 class DiffContext:
     """Parsed output from GitDiffParser."""
-    raw_diff: str
+    raw_diff: str                                    # cleaned diff (sent to LLM)
     files_changed: List[str] = field(default_factory=list)
     branch: str = "unknown"
     stats: str = ""
+    original_diff: str = ""                          # raw unmodified diff
 
     @property
     def is_empty(self) -> bool:
         return not self.raw_diff.strip()
+
+    @property
+    def token_estimate(self) -> int:
+        """Rough token count for the cleaned diff (~4 chars/token)."""
+        return len(self.raw_diff) // 4
+
+    @property
+    def compression_ratio(self) -> float:
+        """How much the diff was reduced (0.0 = no original, 1.0 = fully compressed)."""
+        if not self.original_diff:
+            return 0.0
+        return 1.0 - len(self.raw_diff) / max(len(self.original_diff), 1)
 
 
 @dataclass
