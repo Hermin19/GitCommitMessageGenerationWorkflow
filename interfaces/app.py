@@ -127,9 +127,9 @@ with st.sidebar:
 st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM")
 
-tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_revert, tab_cluster = st.tabs([
+tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_revert, tab_template, tab_split, tab_cluster = st.tabs([
     "Generate Commit", "Code Review", "Changelog", "PR Description",
-    "Stats", "Multi-Repo", "Revert", "History Clusters"
+    "Stats", "Multi-Repo", "Revert", "Templates", "Smart Split", "History Clusters"
 ])
 
 
@@ -239,6 +239,20 @@ with tab_gen:
                                 st.caption(f"Style injection: {len(style_ex)} examples loaded.")
                             if lang_opt == "中文":
                                 gen.set_language("zh")
+                            # Inject template rules if config exists
+                            try:
+                                from mycore.template_manager import CommitTemplateManager
+                                _tmgr = CommitTemplateManager(repo_path)
+                                if _tmgr.exists():
+                                    _tmpl = _tmgr.load()
+                                    hint = _tmpl.to_prompt_hint()
+                                    if hint:
+                                        gen.set_template_rules(hint)
+                                    if _tmpl.preferred_language == "zh":
+                                        gen.set_language("zh")
+                                    st.caption(f"Template loaded: {len(_tmpl.allowed_types)} types, scope={'required' if _tmpl.require_scope else 'optional'}")
+                            except Exception:
+                                pass
                             st.session_state["candidates"] = gen.generate_candidates(ctx, k=top_k)
                         except Exception as e:
                             st.error(str(e))
@@ -1360,6 +1374,196 @@ with tab_revert:
                             if st.button("Abort Revert", key="revert_abort"):
                                 rv.abort_revert()
                                 st.warning("Revert aborted, working tree restored.")
+
+
+
+# TAB 8 — Commit Message Templates
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_template:
+    st.subheader("Commit Message Templates")
+    st.caption("Customise commit rules for this repository — saved to `.gcmg_config.json`.")
+
+    from mycore.template_manager import CommitTemplateManager, CommitTemplate, DEFAULT_TYPES
+
+    tmgr = CommitTemplateManager(repo_path=repo_path)
+    tpl  = tmgr.load()
+
+    col_tl, col_tr = st.columns([1, 1], gap="large")
+
+    with col_tl:
+        st.write("**Allowed Commit Types**")
+        st.caption("Drag to reorder, uncheck to remove. These are shown to the LLM and enforced by the validator.")
+
+        types_input = st.text_area(
+            "One type per line",
+            value="\n".join(tpl.allowed_types),
+            height=220, key="tpl_types",
+        )
+
+        st.write("**Suggested Scopes**")
+        st.caption("Leave blank for freeform. Shown as hints to the LLM.")
+        scopes_input = st.text_area(
+            "One scope per line (optional)",
+            value="\n".join(tpl.suggested_scopes),
+            height=100, key="tpl_scopes",
+        )
+
+    with col_tr:
+        st.write("**Constraints**")
+        max_len = st.slider("Max subject length (chars)", 50, 100, tpl.max_subject_length,
+                            key="tpl_maxlen")
+        req_scope = st.checkbox("Require scope on every commit", value=tpl.require_scope,
+                                key="tpl_reqscope")
+        pref_lang = st.radio("Preferred language", ["en", "zh"],
+                             index=0 if tpl.preferred_language == "en" else 1,
+                             horizontal=True, key="tpl_lang")
+
+        st.write("**Extra LLM Instruction**")
+        extra = st.text_area(
+            "Additional instruction injected into every Generate prompt",
+            value=tpl.extra_instruction,
+            height=80, key="tpl_extra",
+            placeholder="e.g. Always reference the ticket number in the scope",
+        )
+
+        st.write("**Footer Template**")
+        footer = st.text_input(
+            "Auto-appended to commit body (optional)",
+            value=tpl.footer_template, key="tpl_footer",
+            placeholder="Reviewed-by: {reviewer}",
+        )
+
+    st.divider()
+    bc1, bc2, bc3 = st.columns(3)
+
+    with bc1:
+        if st.button("Save Config", type="primary", use_container_width=True):
+            new_tpl = CommitTemplate(
+                allowed_types=[t.strip() for t in types_input.splitlines() if t.strip()],
+                suggested_scopes=[s.strip() for s in scopes_input.splitlines() if s.strip()],
+                max_subject_length=int(max_len),
+                require_scope=req_scope,
+                preferred_language=pref_lang,
+                extra_instruction=extra.strip(),
+                footer_template=footer.strip(),
+            )
+            path = tmgr.save(new_tpl)
+            st.success(f"Saved to `{path.name}`")
+            st.session_state["active_template"] = new_tpl
+
+    with bc2:
+        if st.button("Reset to Defaults", use_container_width=True):
+            tmgr.reset()
+            st.toast("Config reset to defaults.")
+            st.rerun()
+
+    with bc3:
+        if tmgr.exists():
+            st.info(f"Config file: `{tmgr.config_path.name}` ✅")
+        else:
+            st.info("No config file — using defaults.")
+
+    # Preview
+    if tmgr.exists():
+        with st.expander("Preview LLM prompt hint", expanded=False):
+            hint = tpl.to_prompt_hint()
+            st.code(hint if hint else "(no custom hints — all defaults)", language=None)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 9 — Smart Commit Splitter
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_split:
+    st.subheader("Smart Commit Splitter")
+    st.caption("Let LLM analyse your staged diff and suggest how to split it into focused commits.")
+
+    from mycore.splitter import CommitSplitter
+
+    col_sl, col_sr = st.columns([1, 1], gap="large")
+
+    with col_sl:
+        st.write("**Staged Changes**")
+
+        if st.button("Load Staged Files", use_container_width=True, key="split_load"):
+            splitter = CommitSplitter(repo_path=repo_path, model=model, backend=backend)
+            files  = splitter.get_staged_files()
+            stats  = splitter.get_diff_stats()
+            st.session_state["split_files"]   = files
+            st.session_state["split_stats"]   = stats
+            st.session_state["split_splitter"] = splitter
+            st.session_state.pop("split_result", None)
+
+        if "split_files" in st.session_state:
+            files = st.session_state["split_files"]
+            stats = st.session_state["split_stats"]
+
+            if not files:
+                st.warning("No staged files found. Run `git add` first.")
+            else:
+                st.success(f"{len(files)} files staged · {stats}")
+                for f in files:
+                    st.caption(f"📄 `{f}`")
+
+                if len(files) < 2:
+                    st.info("Only 1 file staged — splitting not necessary.")
+                else:
+                    if st.button("Analyse & Suggest Split", type="primary",
+                                 use_container_width=True, key="split_analyse"):
+                        splitter = st.session_state.get("split_splitter") or                                    CommitSplitter(repo_path=repo_path, model=model, backend=backend)
+                        with st.spinner("LLM is analysing your diff..."):
+                            result = splitter.analyse(files, stats)
+                        st.session_state["split_result"] = result
+
+    with col_sr:
+        st.write("**Split Plan**")
+
+        if "split_result" not in st.session_state:
+            st.info("Load staged files and click Analyse to get a split plan.")
+        else:
+            result = st.session_state["split_result"]
+
+            if not result.is_valid:
+                st.error(f"Analysis failed: {result.error}")
+            else:
+                st.success(result.summary)
+                st.divider()
+
+                splitter = st.session_state.get("split_splitter") or                            CommitSplitter(repo_path=repo_path, model=model, backend=backend)
+
+                for i, plan in enumerate(result.splits):
+                    with st.container(border=True):
+                        st.markdown(f"**Split {i+1} of {len(result.splits)}**")
+                        # Editable commit message
+                        msg = st.text_input(
+                            "Commit message",
+                            value=plan.commit_message,
+                            key=f"split_msg_{i}",
+                        )
+                        st.caption(f"Rationale: {plan.rationale}")
+                        st.caption("Files: " + ", ".join(f"`{f}`" for f in plan.files))
+
+                        if st.button(f"Execute Split {i+1}", key=f"split_exec_{i}",
+                                     use_container_width=True):
+                            from mycore.splitter import SplitPlan as _SP
+                            current_plan = _SP(
+                                commit_message=msg,
+                                files=plan.files,
+                                rationale=plan.rationale,
+                            )
+                            with st.spinner(f"Committing split {i+1}..."):
+                                ok, out = splitter.execute_split(current_plan)
+                            if ok:
+                                st.success(f"Split {i+1} committed!")
+                                st.code(out)
+                            else:
+                                st.error(f"Failed: {out}")
+
+                st.divider()
+                st.warning(
+                    "Execute splits **in order** (1 → 2 → 3). "
+                    "Each button stages only that split's files and commits."
+                )
+
 
 
 with tab_cluster:

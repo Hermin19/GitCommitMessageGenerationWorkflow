@@ -10,6 +10,8 @@ from .stats import RepoStats, RepoStatsResult
 from .registry import RepoRegistry, RepoEntry
 from .branch_advisor import BranchAdvisor
 from .reverter import CommitReverter, RevertAnalysis
+from .template_manager import CommitTemplateManager, CommitTemplate
+from .splitter import CommitSplitter, SplitPlan
 from .schemas import (
     DiffContext, ValidationResult, ClusterResult,
     ReviewResult, ReviewIssue,
