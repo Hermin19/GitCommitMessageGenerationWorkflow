@@ -127,9 +127,9 @@ with st.sidebar:
 st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM")
 
-tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_branch, tab_revert, tab_cluster = st.tabs([
+tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_revert, tab_cluster = st.tabs([
     "Generate Commit", "Code Review", "Changelog", "PR Description",
-    "Stats", "Multi-Repo", "Branch", "Revert", "History Clusters"
+    "Stats", "Multi-Repo", "Revert", "History Clusters"
 ])
 
 
@@ -155,7 +155,29 @@ with tab_gen:
                 ratio_info = (f" · compressed **{ctx.compression_ratio:.0%}** · ~{ctx.token_estimate} tokens"
                               if ctx.compression_ratio > 0 else f" · ~{ctx.token_estimate} tokens")
                 st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}{ratio_info}")
-                st.code(ctx.raw_diff[:3000] + ("..." if len(ctx.raw_diff) > 3000 else ""), language="diff")
+                # File-tree folded diff preview
+                if ctx.files_changed:
+                    import re as _re
+                    blocks = _re.split(r'(?=^diff --git )', ctx.raw_diff, flags=_re.MULTILINE)
+                    file_map = {}
+                    for blk in blocks:
+                        blk = blk.strip()
+                        if not blk:
+                            continue
+                        # Match: diff --git a/path/to/file.py b/path/to/file.py
+                        m = _re.match(r'diff --git a/\S+ b/(\S+)', blk)
+                        if not m:
+                            continue
+                        fname = m.group(1)
+                        file_map[fname] = blk
+                    if file_map:
+                        for fname, blk in file_map.items():
+                            with st.expander(f"📄 `{fname}`", expanded=False):
+                                st.code(blk[:1500] + ("..." if len(blk) > 1500 else ""), language="diff")
+                    else:
+                        st.code(ctx.raw_diff[:3000] + ("..." if len(ctx.raw_diff) > 3000 else ""), language="diff")
+                else:
+                    st.code(ctx.raw_diff[:3000] + ("..." if len(ctx.raw_diff) > 3000 else ""), language="diff")
         else:
             pasted = st.text_area("Paste diff", height=280, placeholder="diff --git a/foo.py ...")
             if pasted.strip():
@@ -170,15 +192,18 @@ with tab_gen:
             if ctx.is_empty:
                 st.warning("Empty diff.")
             else:
+                # Language selector
+                lang_opt = st.radio("Message language", ["English", "中文"], horizontal=True, key="gen_lang")
                 if st.button("Generate", type="primary", use_container_width=True, key="btn_gen"):
                     with st.spinner(f"Calling {backend}/{model}..."):
                         try:
                             gen = CommitMessageGenerator(model=model, backend=backend)
-                            # Inject persisted style examples if available
                             style_ex = load_style_examples(repo_path)
                             if style_ex:
                                 gen.set_style_examples(style_ex)
-                                st.caption(f"Style injection: {len(style_ex)} examples loaded from history.")
+                                st.caption(f"Style injection: {len(style_ex)} examples loaded.")
+                            if lang_opt == "中文":
+                                gen.set_language("zh")
                             st.session_state["candidates"] = gen.generate_candidates(ctx, k=top_k)
                         except Exception as e:
                             st.error(str(e))
@@ -297,36 +322,105 @@ with tab_review:
             if "review_result" in st.session_state:
                 res = st.session_state["review_result"]
 
-                # Score gauge
-                score_color = "green" if res.score >= 75 else ("orange" if res.score >= 50 else "red")
                 col_s1, col_s2, col_s3 = st.columns(3)
                 col_s1.markdown(f"**Score**\n\n`{res.score}/100`")
                 col_s2.markdown(f"**Status**\n\n{'✅ APPROVED' if res.approved else '❌ NEEDS WORK'}")
                 col_s3.markdown(f"**Issues**\n\n`{len(res.issues)}`")
-
                 st.progress(res.score / 100)
                 st.info(res.summary)
 
+                # Save review history
+                import json as _json, datetime as _dt
+                history_path = (
+                    None if repo_path == "."
+                    else __import__("pathlib").Path(repo_path) / ".git" / "gcmg_reviews.json"
+                )
+                if history_path:
+                    try:
+                        hist = _json.loads(history_path.read_text(encoding="utf-8")) if history_path.exists() else []
+                        entry = {
+                            "time": _dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+                            "score": res.score,
+                            "approved": res.approved,
+                            "issues": [{"sev": i.severity, "cat": i.category,
+                                        "file": i.file, "desc": i.description}
+                                       for i in res.issues],
+                        }
+                        # Only append if this is a new result (not already saved)
+                        if not hist or hist[-1].get("time") != entry["time"]:
+                            hist.append(entry)
+                            hist = hist[-20:]  # keep last 20
+                            history_path.write_text(_json.dumps(hist, ensure_ascii=False, indent=2), encoding="utf-8")
+                    except Exception:
+                        pass
+
                 if res.issues:
                     st.divider()
-                    st.write("**Issues Found**")
-                    # Group by severity
-                    for sev, label, icon in [
-                        ("error",   "Errors",   "🔴"),
-                        ("warning", "Warnings", "🟡"),
-                        ("info",    "Info",     "🔵"),
-                    ]:
-                        group = [i for i in res.issues if i.severity == sev]
-                        if not group:
-                            continue
-                        st.write(f"{icon} **{label}** ({len(group)})")
-                        for issue in group:
-                            with st.expander(f"[{issue.category}] {issue.file} — {issue.description[:60]}..."):
-                                st.write(f"**Description:** {issue.description}")
-                                if issue.suggestion:
-                                    st.write(f"**Suggestion:** {issue.suggestion}")
+
+                    # ── Filters ───────────────────────────────────────────────
+                    fa, fb = st.columns(2)
+                    with fa:
+                        sev_filter = st.multiselect(
+                            "Filter by severity",
+                            ["error", "warning", "info"],
+                            default=["error", "warning", "info"],
+                            key="rev_sev_filter",
+                        )
+                    with fb:
+                        all_cats = sorted({i.category for i in res.issues})
+                        cat_filter = st.multiselect(
+                            "Filter by category",
+                            all_cats, default=all_cats,
+                            key="rev_cat_filter",
+                        )
+
+                    filtered = [i for i in res.issues
+                                if i.severity in sev_filter and i.category in cat_filter]
+
+                    view_mode = st.radio("Group by", ["Severity", "File"],
+                                         horizontal=True, key="rev_view")
+
+                    if view_mode == "Severity":
+                        for sev, label, icon in [("error","Errors","🔴"),
+                                                  ("warning","Warnings","🟡"),
+                                                  ("info","Info","🔵")]:
+                            group = [i for i in filtered if i.severity == sev]
+                            if not group:
+                                continue
+                            st.write(f"{icon} **{label}** ({len(group)})")
+                            for issue in group:
+                                with st.expander(f"`{issue.file}` [{issue.category}] — {issue.description[:55]}"):
+                                    st.write(f"**Description:** {issue.description}")
+                                    if issue.suggestion:
+                                        st.success(f"Suggestion: {issue.suggestion}")
+                    else:
+                        files = sorted({i.file for i in filtered})
+                        for fname in files:
+                            file_issues = [i for i in filtered if i.file == fname]
+                            has_err = any(i.severity == "error" for i in file_issues)
+                            icon = "🔴" if has_err else "🟡"
+                            with st.expander(f"{icon} `{fname}` — {len(file_issues)} issue(s)"):
+                                for issue in file_issues:
+                                    sev_icon = {"error":"🔴","warning":"🟡","info":"🔵"}.get(issue.severity,"")
+                                    st.markdown(f"{sev_icon} **[{issue.category}]** {issue.description}")
+                                    if issue.suggestion:
+                                        st.success(f"Suggestion: {issue.suggestion}")
                 else:
                     st.success("No issues found. Code looks good!")
+
+                # ── Review History ────────────────────────────────────────────
+                if history_path and history_path.exists():
+                    with st.expander("Review History", expanded=False):
+                        try:
+                            hist = _json.loads(history_path.read_text(encoding="utf-8"))
+                            if hist:
+                                import pandas as _pd
+                                rows = [{"Time": h["time"], "Score": h["score"],
+                                         "Status": "APPROVED" if h["approved"] else "NEEDS WORK",
+                                         "Issues": len(h["issues"])} for h in hist]
+                                st.dataframe(_pd.DataFrame(rows), use_container_width=True, hide_index=True)
+                        except Exception:
+                            pass
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -343,6 +437,9 @@ with tab_changelog:
         cl_since = st.text_input("Since tag/ref (optional)", placeholder="v1.0.0", key="cl_since")
         cl_until = st.text_input("Until tag/ref (optional)", placeholder="HEAD", key="cl_until")
         cl_max = st.number_input("Max commits", min_value=10, max_value=500, value=100, key="cl_max")
+
+        cl_auto_tag = st.checkbox("Also create git tag after saving", key="cl_tag")
+        cl_json_export = st.checkbox("Also export JSON", key="cl_json")
 
         col_b1, col_b2 = st.columns(2)
         run_preview = col_b1.button("Preview", use_container_width=True, key="cl_preview")
@@ -362,6 +459,40 @@ with tab_changelog:
                     if run_save:
                         path = gen.save(result)
                         st.success(f"Saved to `{path}`")
+                        # Auto tag
+                        if cl_auto_tag and cl_version.strip() not in ("Unreleased", ""):
+                            import subprocess as _sp, json as _json
+                            tr = _sp.run(["git", "tag", cl_version],
+                                         cwd=repo_path, capture_output=True,
+                                         text=True, encoding="utf-8")
+                            if tr.returncode == 0:
+                                st.success(f"Tagged `{cl_version}` successfully.")
+                            else:
+                                st.warning(f"Tag failed: {tr.stderr.strip()}")
+                        # JSON export
+                        if cl_json_export:
+                            import json as _json
+                            from pathlib import Path as _Path
+                            json_data = {
+                                "version": result.version,
+                                "date": result.date,
+                                "breaking_changes": [
+                                    {"hash": e.commit_hash, "subject": e.subject}
+                                    for e in result.breaking_changes
+                                ],
+                                "sections": {
+                                    t: [{"hash": e.commit_hash, "scope": e.scope,
+                                         "subject": e.subject, "breaking": e.breaking}
+                                        for e in entries]
+                                    for t, entries in result.sections.items()
+                                },
+                            }
+                            json_path = _Path(repo_path) / "CHANGELOG.json"
+                            json_path.write_text(
+                                _json.dumps(json_data, ensure_ascii=False, indent=2),
+                                encoding="utf-8")
+                            st.success(f"JSON exported to `{json_path}`")
+                            st.session_state["cl_json_data"] = json_data
                 except Exception as e:
                     st.error(str(e))
 
@@ -549,6 +680,80 @@ with tab_stats:
                     import pandas as pd
                     file_df = pd.DataFrame(res.top_files, columns=["File", "Changes"])
                     st.dataframe(file_df, use_container_width=True, hide_index=True)
+
+            st.divider()
+
+            # ── Contributor drill-down ────────────────────────────────────────
+            st.write("**Contributor Details**")
+            if res.authors:
+                import subprocess as _sp, re as _re
+                from collections import Counter as _Counter
+                selected_author = st.selectbox(
+                    "Select contributor",
+                    options=list(res.authors.keys()),
+                    key="stats_author",
+                )
+                if selected_author:
+                    # Fetch this author's commits
+                    out = _sp.run(
+                        ["git", "log", f"--max-count={stats_max}",
+                         f"--author={selected_author}",
+                         "--pretty=format:%s|||%ad", "--date=format:%Y-%m"],
+                        cwd=repo_path, capture_output=True,
+                        text=True, encoding="utf-8", errors="replace",
+                    ).stdout.strip()
+
+                    author_type_counter = _Counter()
+                    month_counter = _Counter()
+                    for line in out.splitlines():
+                        if "|||" not in line:
+                            continue
+                        subj, month = line.split("|||", 1)
+                        m = _re.match(r"^(\w+)[\(:]", subj.strip())
+                        author_type_counter[m.group(1).lower() if m else "other"] += 1
+                        month_counter[month] += 1
+
+                    ca, cb = st.columns(2)
+                    with ca:
+                        st.write(f"**{selected_author}** — {res.authors[selected_author]} commits")
+                        try:
+                            import pandas as pd, altair as alt
+                            type_df = pd.DataFrame(
+                                list(author_type_counter.most_common()),
+                                columns=["Type", "Count"]
+                            )
+                            st.altair_chart(
+                                alt.Chart(type_df).mark_bar().encode(
+                                    x=alt.X("Count:Q"),
+                                    y=alt.Y("Type:N", sort="-x"),
+                                    color=alt.Color("Type:N", legend=None),
+                                    tooltip=["Type", "Count"],
+                                ).properties(height=max(150, len(type_df)*25)),
+                                use_container_width=True,
+                            )
+                        except ImportError:
+                            for t, c in author_type_counter.most_common():
+                                st.caption(f"`{t}`: {c}")
+
+                    with cb:
+                        st.write("**Monthly Activity**")
+                        try:
+                            import pandas as pd, altair as alt
+                            month_df = pd.DataFrame(
+                                sorted(month_counter.items()),
+                                columns=["Month", "Commits"]
+                            )
+                            st.altair_chart(
+                                alt.Chart(month_df).mark_line(point=True).encode(
+                                    x=alt.X("Month:T", axis=alt.Axis(format="%Y-%m", labelAngle=-30)),
+                                    y=alt.Y("Commits:Q"),
+                                    tooltip=["Month", "Commits"],
+                                ).properties(height=180),
+                                use_container_width=True,
+                            )
+                        except ImportError:
+                            for mo, c in sorted(month_counter.items()):
+                                st.caption(f"`{mo}`: {c}")
 
 
 
@@ -833,66 +1038,7 @@ with tab_multi:
 # ══════════════════════════════════════════════════════════════════════════════
 
 # ══════════════════════════════════════════════════════════════════════════════
-# TAB 7 — Branch Naming Advisor
-# ══════════════════════════════════════════════════════════════════════════════
-with tab_branch:
-    st.subheader("Branch Naming Advisor")
-    st.caption("Describe your task and get 3 convention-compliant branch name suggestions.")
-
-    col_in, col_out = st.columns([1, 1], gap="large")
-
-    with col_in:
-        task_desc = st.text_area(
-            "Task description",
-            placeholder="e.g. Add OAuth2 login with Google and GitHub providers",
-            height=120, key="branch_task",
-        )
-        if st.button("Suggest Branch Names", type="primary",
-                     use_container_width=True, key="branch_btn"):
-            if not task_desc.strip():
-                st.warning("Please enter a task description.")
-            else:
-                with st.spinner("Generating suggestions..."):
-                    try:
-                        from mycore import BranchAdvisor
-                        advisor = BranchAdvisor(model=model, backend=backend)
-                        suggestions = advisor.suggest(task_desc)
-                        st.session_state["branch_suggestions"] = suggestions
-                    except Exception as e:
-                        st.error(str(e))
-
-    with col_out:
-        if "branch_suggestions" in st.session_state:
-            suggestions = st.session_state["branch_suggestions"]
-            st.write("**Suggestions — click to select:**")
-            for s in suggestions:
-                with st.container(border=True):
-                    st.code(s, language=None)
-                    c1, c2 = st.columns(2)
-                    with c1:
-                        if st.button("checkout -b", key=f"co_{s}",
-                                     use_container_width=True):
-                            import subprocess
-                            r = subprocess.run(
-                                ["git", "checkout", "-b", s],
-                                cwd=repo_path, capture_output=True,
-                                text=True, encoding="utf-8", errors="replace",
-                            )
-                            if r.returncode == 0:
-                                st.success(f"Switched to new branch `{s}`")
-                            else:
-                                st.error(r.stderr)
-                    with c2:
-                        if st.button("Copy", key=f"cp_{s}",
-                                     use_container_width=True):
-                            st.session_state["copied_branch"] = s
-                            st.toast(f"Copied: {s}")
-        else:
-            st.info("Suggestions will appear here after generation.")
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-# TAB 8 — Commit Reverter
+# TAB 7 — Commit Reverter
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_revert:
     st.subheader("Commit Reverter")

@@ -4,22 +4,55 @@ import os
 from typing import List, Optional
 from .schemas import DiffContext
 
-SYSTEM_PROMPT = """You are an expert software engineer writing Git commit messages.
+SYSTEM_PROMPT_EN = """You are an expert software engineer writing Git commit messages.
 You MUST follow the Conventional Commits specification exactly:
 
   <type>(<optional scope>): <subject>
 
-Rules:
+STRICT Rules:
 - type must be one of: feat, fix, docs, style, refactor, perf, test, chore, ci, build
 - scope is optional, lowercase, e.g. (auth), (api), (ui)
-- subject: imperative mood, lowercase start, no period, max 100 chars
-- Output ONLY the commit message — no explanation, no markdown, no extra text.
+- subject: imperative mood, lowercase start, no period
+- subject HARD LIMIT: 50 characters maximum. Count carefully. If it exceeds 50 chars, shorten it.
+- The entire commit message (type + scope + subject) MUST be under 72 characters total.
+- Output ONLY the single commit message line — no explanation, no markdown, no extra text.
+- If the diff touches many things, pick the MOST important change only.
 
-Examples:
-  feat(auth): add OAuth2 login flow
-  fix(api): handle null response from payment gateway
-  refactor: extract user validation into helper function
+Good examples:
+  feat(auth): add OAuth2 login
+  fix(api): handle null payment response
+  refactor: extract user validation helper
+
+Bad examples (too long):
+  feat(multi): add unified repository analysis dashboard with interactive visualizations
 """
+
+SYSTEM_PROMPT_ZH = """你是一位专业软件工程师，负责编写 Git 提交信息。
+必须严格遵守 Conventional Commits 规范：
+
+  <type>(<可选scope>): <中文描述>
+
+严格规则：
+- type 必须是以下之一：feat, fix, docs, style, refactor, perf, test, chore, ci, build
+- scope 可选，小写英文，如 (auth), (api), (ui)
+- 描述部分用中文，简洁明了，不加句号
+- 描述部分不超过 20 个汉字
+- 整条提交信息不超过 72 个字符
+- 只输出提交信息本身，不要任何解释、markdown 或多余文字
+- 如果改动涉及多处，只描述最重要的一处
+
+好的示例：
+  feat(auth): 新增 OAuth2 登录功能
+  fix(api): 修复支付接口空响应异常
+  refactor: 提取用户校验为独立函数
+  feat(multi): 新增多仓库统一管理面板
+
+错误示例（太长）：
+  feat(multi): 新增支持多个仓库统一管理和对比分析的交互式可视化面板
+"""
+
+# Default to English
+SYSTEM_PROMPT = SYSTEM_PROMPT_EN
 
 USER_TEMPLATE = """Generate a commit message for the following Git diff.
 
@@ -56,6 +89,7 @@ class CommitMessageGenerator:
         self.max_tokens = max_tokens
         self.style_examples: List[str] = style_examples or []
         self.backend, self.model = self._resolve_backend(backend, model)
+        self._language = "en"
 
     # ── public API ────────────────────────────────────────────────────────────
 
@@ -63,6 +97,7 @@ class CommitMessageGenerator:
         if ctx.is_empty:
             raise ValueError("Diff is empty — nothing to commit.")
         prompt = self._build_prompt(ctx)
+
         return self._call_llm(prompt).strip()
 
     def generate_candidates(self, ctx: DiffContext, k: int = 3) -> List[str]:
@@ -71,6 +106,10 @@ class CommitMessageGenerator:
     def set_style_examples(self, examples: List[str]) -> None:
         """Inject commit style examples (from CommitCluster) into the prompt."""
         self.style_examples = examples
+
+    def set_language(self, lang: str) -> None:
+        """Set message language: 'en' (default) or 'zh' (Chinese)."""
+        self._language = lang
 
     # ── backend resolution ────────────────────────────────────────────────────
 
@@ -134,22 +173,22 @@ class CommitMessageGenerator:
             model=self.model,
             max_tokens=self.max_tokens,
             messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "system", "content": SYSTEM_PROMPT_ZH if self._language == "zh" else SYSTEM_PROMPT_EN},
                 {"role": "user", "content": user_prompt},
             ],
         )
         return response.choices[0].message.content
 
-    # def _call_anthropic(self, user_prompt: str) -> str:
-    #     import anthropic
-    #     client = anthropic.Anthropic()
-    #     response = client.messages.create(
-    #         model=self.model,
-    #         max_tokens=self.max_tokens,
-    #         system=SYSTEM_PROMPT,
-    #         messages=[{"role": "user", "content": user_prompt}],
-    #     )
-    #     return response.content[0].text
+    def _call_anthropic(self, user_prompt: str) -> str:
+        import anthropic
+        client = anthropic.Anthropic()
+        response = client.messages.create(
+            model=self.model,
+            max_tokens=self.max_tokens,
+            system=SYSTEM_PROMPT_ZH if self._language == "zh" else SYSTEM_PROMPT_EN,
+            messages=[{"role": "user", "content": user_prompt}],
+        )
+        return response.content[0].text
 
     def _call_ollama(self, user_prompt: str) -> str:
         import requests
@@ -160,7 +199,7 @@ class CommitMessageGenerator:
                 "model": self.model,
                 "stream": False,
                 "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "system", "content": SYSTEM_PROMPT_ZH if self._language == "zh" else SYSTEM_PROMPT_EN},
                     {"role": "user", "content": user_prompt},
                 ],
             },
