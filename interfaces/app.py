@@ -20,9 +20,16 @@ from mycore.validator import CommitValidator
 from mycore.cluster import CommitCluster
 from mycore.reviewer import CodeReviewer
 from mycore.changelog import ChangelogGenerator, SECTION_LABELS
+from mycore.registry import RepoRegistry, RepoEntry
+from mycore.stats import RepoStats
 
 import json
 from pathlib import Path
+
+# ── Registry singleton (cached across reruns) ─────────────────────────────────
+@st.cache_resource
+def get_registry() -> RepoRegistry:
+    return RepoRegistry()
 
 STYLE_FILE = Path(".git") / "gcmg_style_examples.json"
 
@@ -63,11 +70,55 @@ with st.sidebar:
 
     st.divider()
     st.subheader("Repository")
-    repo_path = st.text_input("Repo path", value=".")
+
+    registry = get_registry()
+    repo_names = registry.names()
+
+    if repo_names:
+        selected_name = st.selectbox(
+            "Active repo",
+            options=repo_names,
+            key="active_repo_name",
+        )
+        entry = registry.get(selected_name)
+        repo_path = entry.local_path if entry else "."
+        if entry:
+            branch = entry.current_branch()
+            staged = "🟡 staged" if entry.has_staged_changes() else ""
+            unstaged = "🔴 unstaged" if entry.has_unstaged_changes() else ""
+            status_parts = [s for s in [staged, unstaged] if s]
+            status_str = "  ".join(status_parts) if status_parts else "✅ clean"
+            st.caption(f"Branch: `{branch}`  |  {status_str}")
+            if entry.remote_url:
+                st.caption(f"Remote: {entry.remote_url}")
+    else:
+        repo_path = st.text_input("Repo path (no repos registered yet)", value=".")
+
     if st.button("git add .", use_container_width=True):
-        subprocess.run(["git", "add", "."], cwd=repo_path,
-                       capture_output=True)
+        subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
         st.toast("Staged all changes.")
+
+    # Quick-add current path to registry
+    with st.expander("➕ Add / remove repo"):
+        new_path = st.text_input("Local path", key="reg_path")
+        new_name = st.text_input("Display name (leave blank to auto-detect)", key="reg_name")
+        if st.button("Add to registry", use_container_width=True):
+            if new_path.strip():
+                auto = RepoRegistry.detect_from_path(new_path.strip())
+                name = new_name.strip() or auto.name
+                registry.add(name=name, local_path=new_path.strip(),
+                              remote_url=auto.remote_url)
+                st.toast(f"Added: {name}")
+                st.rerun()
+            else:
+                st.warning("Enter a local path first.")
+        if repo_names:
+            del_name = st.selectbox("Remove repo", options=["—"] + repo_names, key="reg_del")
+            if st.button("Remove", use_container_width=True):
+                if del_name != "—":
+                    registry.remove(del_name)
+                    st.toast(f"Removed: {del_name}")
+                    st.rerun()
 
     st.divider()
     top_k = st.slider("Candidates (top-k)", 1, 5, 3)
@@ -76,8 +127,9 @@ with st.sidebar:
 st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM")
 
-tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_cluster = st.tabs([
-    "Generate Commit", "Code Review", "Changelog", "PR Description", "Stats", "History Clusters"
+tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_cluster = st.tabs([
+    "Generate Commit", "Code Review", "Changelog", "PR Description",
+    "Stats", "Multi-Repo", "History Clusters"
 ])
 
 
@@ -497,6 +549,132 @@ with tab_stats:
                     import pandas as pd
                     file_df = pd.DataFrame(res.top_files, columns=["File", "Changes"])
                     st.dataframe(file_df, use_container_width=True, hide_index=True)
+
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 6 — Multi-Repo Dashboard
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_multi:
+    st.subheader("Multi-Repo Dashboard")
+    st.caption("Overview and comparison across all registered repositories.")
+
+    registry_m = get_registry()
+    all_repos = registry_m.all()
+
+    if not all_repos:
+        st.info("No repositories registered yet. Use the sidebar to add repos.")
+    else:
+        st.write("**Registered Repositories**")
+        card_cols = st.columns(min(len(all_repos), 3))
+        for i, repo in enumerate(all_repos):
+            with card_cols[i % 3]:
+                ok = repo.exists() and repo.is_git_repo()
+                icon = "✅" if ok else "❌"
+                with st.container(border=True):
+                    st.markdown(f"**{icon} {repo.name}**")
+                    if ok:
+                        st.caption(f"Branch: `{repo.current_branch()}`")
+                        st.caption(f"Commits: `{repo.commit_count()}`")
+                        staged   = "🟡 staged"   if repo.has_staged_changes()   else ""
+                        unstaged = "🔴 unstaged" if repo.has_unstaged_changes() else ""
+                        flags = "  ".join(f for f in [staged, unstaged] if f) or "clean"
+                        st.caption(flags)
+                    else:
+                        st.caption("⚠️ Path not found or not a git repo")
+                    st.caption(f"`{repo.local_path}`")
+                    if repo.remote_url:
+                        st.caption(f"[Remote]({repo.remote_url})")
+
+        st.divider()
+
+        valid_repos = [r for r in all_repos if r.exists() and r.is_git_repo()]
+        if not valid_repos:
+            st.warning("No valid git repositories found.")
+        else:
+            st.write("**Comparative Analysis**")
+            multi_max = st.slider("Max commits per repo", 50, 500, 200, key="multi_max")
+
+            if st.button("Run Analysis", type="primary"):
+                results = {}
+                prog = st.progress(0, text="Starting...")
+                for idx, repo in enumerate(valid_repos):
+                    prog.progress(idx / len(valid_repos), text=f"Analysing {repo.name}...")
+                    try:
+                        results[repo.name] = RepoStats(repo.local_path).analyse(multi_max)
+                    except Exception as e:
+                        st.warning(f"{repo.name}: {e}")
+                prog.progress(1.0, text="Done")
+                prog.empty()
+                st.session_state["multi_results"] = results
+                st.rerun()
+
+            if "multi_results" in st.session_state and st.session_state["multi_results"]:
+                results = st.session_state["multi_results"]
+
+                st.write("**Commit Count per Repo**")
+                try:
+                    import pandas as pd
+                    import altair as alt
+                    commit_df = pd.DataFrame([
+                        {"Repo": n, "Commits": r.total_commits, "Contributors": len(r.authors)}
+                        for n, r in results.items()
+                    ])
+                    st.altair_chart(
+                        alt.Chart(commit_df).mark_bar().encode(
+                            x=alt.X("Repo:N", title=""),
+                            y=alt.Y("Commits:Q"),
+                            color=alt.Color("Repo:N", legend=None),
+                            tooltip=["Repo", "Commits", "Contributors"],
+                        ).properties(height=220),
+                        use_container_width=True,
+                    )
+                except ImportError:
+                    import pandas as pd
+                    st.dataframe(pd.DataFrame([
+                        {"Repo": n, "Commits": r.total_commits, "Contributors": len(r.authors)}
+                        for n, r in results.items()
+                    ]), use_container_width=True, hide_index=True)
+
+                st.divider()
+                st.write("**Commit Type Distribution Heatmap**")
+                try:
+                    import pandas as pd
+                    import altair as alt
+                    all_types = sorted({t for r in results.values() for t in r.type_distribution})
+                    heat_rows = []
+                    for name, r in results.items():
+                        total = r.total_commits or 1
+                        for t in all_types:
+                            cnt = r.type_distribution.get(t, 0)
+                            heat_rows.append({"Repo": name, "Type": t,
+                                              "Pct": round(cnt / total * 100, 1), "Count": cnt})
+                    st.altair_chart(
+                        alt.Chart(pd.DataFrame(heat_rows)).mark_rect().encode(
+                            x=alt.X("Type:N"),
+                            y=alt.Y("Repo:N", title=""),
+                            color=alt.Color("Pct:Q", scale=alt.Scale(scheme="blues"), title="%"),
+                            tooltip=["Repo", "Type", "Count", "Pct"],
+                        ).properties(height=max(120, len(results) * 40)),
+                        use_container_width=True,
+                    )
+                except ImportError:
+                    for name, r in results.items():
+                        total = r.total_commits or 1
+                        st.write(f"**{name}**")
+                        import pandas as pd
+                        st.dataframe(pd.DataFrame([
+                            {t: f"{c/total*100:.0f}%" for t, c in r.type_distribution.items()}
+                        ]), use_container_width=True, hide_index=True)
+
+                st.divider()
+                st.write("**Top Changed Files per Repo**")
+                file_cols = st.columns(len(results))
+                for col, (name, r) in zip(file_cols, results.items()):
+                    with col:
+                        st.markdown(f"**{name}**")
+                        for fpath, cnt in r.top_files[:8]:
+                            st.caption(f"`{fpath.split('/')[-1]}` — {cnt}")
 
 
 # TAB 6 — History Clusters

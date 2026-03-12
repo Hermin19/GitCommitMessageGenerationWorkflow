@@ -7,6 +7,7 @@ from .changelog import ChangelogGenerator
 from .pr_generator import PRDescriptionGenerator
 from .qa import GitHistoryQA
 from .stats import RepoStats, RepoStatsResult
+from .registry import RepoRegistry, RepoEntry
 from .schemas import (
     DiffContext, ValidationResult, ClusterResult,
     ReviewResult, ReviewIssue,
@@ -17,7 +18,7 @@ from .schemas import (
 __all__ = [
     "GitDiffParser", "CommitMessageGenerator", "CommitValidator",
     "CommitCluster", "CodeReviewer", "ChangelogGenerator",
-    "PRDescriptionGenerator", "GitHistoryQA", "RepoStats",
+    "PRDescriptionGenerator", "GitHistoryQA", "RepoStats", "RepoRegistry", "RepoEntry",
     "DiffContext", "ValidationResult", "ClusterResult",
     "ReviewResult", "ReviewIssue",
     "ChangelogEntry", "ChangelogResult",
