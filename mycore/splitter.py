@@ -45,6 +45,26 @@ class CommitSplitter:
         self.repo_path = Path(repo_path).resolve()
         self.backend, self.model = self._resolve(backend, model)
 
+    def get_staged_files(self) -> List[str]:
+        """Return list of staged file paths."""
+        r = subprocess.run(
+            ["git", "diff", "--cached", "--name-only"],
+            cwd=self.repo_path, capture_output=True,
+            text=True, encoding="utf-8", errors="replace",
+        )
+        return [f.strip() for f in r.stdout.splitlines() if f.strip()]
+
+    def get_diff_stats(self) -> str:
+        """Return a short human-readable stat string, e.g. '3 files, +120 -45'."""
+        r = subprocess.run(
+            ["git", "diff", "--cached", "--stat"],
+            cwd=self.repo_path, capture_output=True,
+            text=True, encoding="utf-8", errors="replace",
+        )
+        lines = r.stdout.strip().splitlines()
+        # Last line is the summary: "3 files changed, 120 insertions(+), 45 deletions(-)"
+        return lines[-1].strip() if lines else "no stats"
+
     def suggest_splits(self, diff_text: str, files: List[str]) -> SplitPlan:
         user_msg = (
             f"Files in diff: {', '.join(files)}\n\n"
