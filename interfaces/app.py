@@ -155,6 +155,41 @@ with tab_gen:
                 ratio_info = (f" · compressed **{ctx.compression_ratio:.0%}** · ~{ctx.token_estimate} tokens"
                               if ctx.compression_ratio > 0 else f" · ~{ctx.token_estimate} tokens")
                 st.success(f"Branch: `{ctx.branch}` · {ctx.stats or 'no stats'}{ratio_info}")
+
+                # ── Diff size warning ─────────────────────────────────────────
+                tokens = ctx.token_estimate
+                if tokens > 6000:
+                    st.error(
+                        f"⚠️ **Diff is very large (~{tokens} tokens).** "
+                        "LLM context may be exceeded and quality will degrade. "
+                        "**Strongly recommend splitting into smaller commits.**"
+                    )
+                    with st.expander("How to split this commit"):
+                        split_tips = [
+                            "**Option A: Split by file**",
+                            "```",
+                            "git reset HEAD        # unstage all",
+                            "git add path/to/file1.py",
+                            "git commit -m 'feat(module): add feature X'",
+                            "git add path/to/file2.py",
+                            "git commit -m 'refactor: clean up utils'",
+                            "```",
+                            "",
+                            "**Option B: Split by hunk (interactive)**",
+                            "```",
+                            "git add -p   # interactively stage hunks",
+                            "```",
+                            "",
+                            "**Best practice:** Each commit should represent one logical change.",
+                            "If your diff touches unrelated files or features, split it.",
+                        ]
+                        st.markdown("\n".join(split_tips))
+                elif tokens > 3000:
+                    st.warning(
+                        f"🟡 **Diff is moderately large (~{tokens} tokens).** "
+                        "Consider whether this can be split into smaller commits."
+                    )
+
                 # File-tree folded diff preview
                 if ctx.files_changed:
                     import re as _re
@@ -755,6 +790,186 @@ with tab_stats:
                             for mo, c in sorted(month_counter.items()):
                                 st.caption(f"`{mo}`: {c}")
 
+            st.divider()
+
+            # ── Commit Health Report ──────────────────────────────────────────
+            st.write("**Commit Health Report**")
+            st.caption("Rule-based analysis of commit habits and project health.")
+
+            import subprocess as _sp2, re as _re2
+            from collections import Counter as _Counter2
+            from datetime import datetime as _dt2
+
+            # Fetch raw commit data for health analysis
+            health_out = _sp2.run(
+                ["git", "log", f"--max-count={int(stats_max)}",
+                 "--pretty=format:%s|||%ad|||%H", "--date=format:%Y-%m-%d"],
+                cwd=repo_path, capture_output=True,
+                text=True, encoding="utf-8", errors="replace",
+            ).stdout.strip()
+
+            health_rows = [l.split("|||") for l in health_out.splitlines() if l.count("|||") == 2]
+
+            if len(health_rows) < 3:
+                st.info("Not enough commits for health analysis (need at least 3).")
+            else:
+                subjects   = [r[0] for r in health_rows]
+                dates_str  = [r[1] for r in health_rows]
+                hashes     = [r[2] for r in health_rows]
+
+                # ── Metric 1: Fix ratio ───────────────────────────────────────
+                type_counter = _Counter2()
+                for s in subjects:
+                    m = _re2.match(r'^(\w+)[\(:]', s.strip())
+                    type_counter[m.group(1).lower() if m else 'other'] += 1
+
+                total = len(subjects)
+                fix_count  = type_counter.get('fix', 0)
+                feat_count = type_counter.get('feat', 0)
+                fix_ratio  = fix_count / total if total else 0
+
+                # ── Metric 2: Avg commit size (files changed per commit) ──────
+                size_out = _sp2.run(
+                    ["git", "log", f"--max-count={min(int(stats_max), 100)}",
+                     "--pretty=format:COMMIT", "--name-only"],
+                    cwd=repo_path, capture_output=True,
+                    text=True, encoding="utf-8", errors="replace",
+                ).stdout.strip()
+
+                commit_sizes = []
+                current = 0
+                for line in size_out.splitlines():
+                    if line == "COMMIT":
+                        if current > 0:
+                            commit_sizes.append(current)
+                        current = 0
+                    elif line.strip():
+                        current += 1
+                if current > 0:
+                    commit_sizes.append(current)
+
+                avg_size   = sum(commit_sizes) / len(commit_sizes) if commit_sizes else 0
+                large_commits = sum(1 for s in commit_sizes if s > 10)
+
+                # ── Metric 3: Commit frequency regularity ────────────────────
+                dates = []
+                for d in dates_str:
+                    try:
+                        dates.append(_dt2.strptime(d, "%Y-%m-%d"))
+                    except Exception:
+                        pass
+
+                if len(dates) >= 2:
+                    dates_sorted = sorted(dates)
+                    gaps = [(dates_sorted[i+1] - dates_sorted[i]).days
+                            for i in range(len(dates_sorted)-1)]
+                    avg_gap  = sum(gaps) / len(gaps)
+                    max_gap  = max(gaps)
+                    long_gaps = sum(1 for g in gaps if g > 14)
+                else:
+                    avg_gap = max_gap = long_gaps = 0
+
+                # ── Metric 4: Message quality ─────────────────────────────────
+                from mycore import CommitValidator as _CV
+                _v = _CV()
+                valid_msgs   = sum(1 for s in subjects if _v.validate(s).valid)
+                valid_ratio  = valid_msgs / total if total else 0
+
+                # ── Scoring ───────────────────────────────────────────────────
+                # Each metric contributes 25 points
+                score_fix    = 25 if fix_ratio < 0.3 else (15 if fix_ratio < 0.5 else 5)
+                score_size   = 25 if avg_size <= 5 else (15 if avg_size <= 10 else 5)
+                score_freq   = 25 if long_gaps == 0 else (15 if long_gaps <= 2 else 5)
+                score_msg    = round(valid_ratio * 25)
+                total_score  = score_fix + score_size + score_freq + score_msg
+
+                grade = ("🟢 Excellent" if total_score >= 85
+                         else "🟡 Good" if total_score >= 65
+                         else "🟠 Needs Improvement" if total_score >= 45
+                         else "🔴 Poor")
+
+                # ── Display ───────────────────────────────────────────────────
+                hc1, hc2 = st.columns([1, 2])
+
+                with hc1:
+                    st.markdown(f"### Overall: {grade}")
+                    st.markdown(f"**Score: {total_score} / 100**")
+                    st.progress(total_score / 100)
+                    st.caption(f"Based on {total} commits analysed")
+
+                with hc2:
+                    try:
+                        import pandas as _pd3, altair as _alt3
+                        metric_df = _pd3.DataFrame([
+                            {"Metric": "Fix Ratio",     "Score": score_fix,  "Max": 25},
+                            {"Metric": "Commit Size",   "Score": score_size, "Max": 25},
+                            {"Metric": "Frequency",     "Score": score_freq, "Max": 25},
+                            {"Metric": "Msg Quality",   "Score": score_msg,  "Max": 25},
+                        ])
+                        # Add color tier column for Altair v6 compatibility
+                        metric_df["Color"] = metric_df["Score"].apply(
+                            lambda s: "#2e7d32" if s >= 20 else ("#f9a825" if s >= 12 else "#c62828")
+                        )
+                        bar = _alt3.Chart(metric_df).mark_bar(cornerRadiusTopRight=4,
+                                                              cornerRadiusBottomRight=4).encode(
+                            x=_alt3.X("Score:Q", scale=_alt3.Scale(domain=[0,25])),
+                            y=_alt3.Y("Metric:N", sort=None),
+                            color=_alt3.Color("Color:N",
+                                scale=_alt3.Scale(domain=["#2e7d32","#f9a825","#c62828"],
+                                                  range=["#2e7d32","#f9a825","#c62828"]),
+                                legend=None),
+                            tooltip=["Metric", "Score", "Max"],
+                        ).properties(height=160)
+                        st.altair_chart(bar, use_container_width=True)
+                    except ImportError:
+                        for _, row in metric_df.iterrows():
+                            st.caption(f"{row['Metric']}: {row['Score']}/25")
+
+                st.divider()
+
+                # ── Detail cards ──────────────────────────────────────────────
+                d1, d2, d3, d4 = st.columns(4)
+
+                with d1:
+                    color = "normal" if fix_ratio < 0.3 else ("off" if fix_ratio < 0.5 else "inverse")
+                    st.markdown("**Fix Ratio**")
+                    st.markdown(f"`{fix_ratio:.0%}` of commits are fixes")
+                    if fix_ratio >= 0.5:
+                        st.caption("⚠️ High fix ratio suggests recurring bugs. Consider adding tests.")
+                    elif fix_ratio >= 0.3:
+                        st.caption("🟡 Moderate. Aim for more feat/refactor commits.")
+                    else:
+                        st.caption("✅ Healthy ratio.")
+
+                with d2:
+                    st.markdown("**Avg Commit Size**")
+                    st.markdown(f"`{avg_size:.1f}` files/commit")
+                    if large_commits:
+                        st.caption(f"⚠️ {large_commits} commits touch >10 files. Consider splitting.")
+                    elif avg_size > 5:
+                        st.caption("🟡 Slightly large. Aim for atomic commits.")
+                    else:
+                        st.caption("✅ Commits are well-scoped.")
+
+                with d3:
+                    st.markdown("**Commit Frequency**")
+                    st.markdown(f"`{avg_gap:.1f}` days avg gap")
+                    if long_gaps:
+                        st.caption(f"⚠️ {long_gaps} gaps >14 days. Try to commit more regularly.")
+                    elif avg_gap > 7:
+                        st.caption("🟡 Infrequent. Daily or bi-daily commits are healthier.")
+                    else:
+                        st.caption("✅ Regular commit cadence.")
+
+                with d4:
+                    st.markdown("**Message Quality**")
+                    st.markdown(f"`{valid_ratio:.0%}` pass Conventional Commits")
+                    if valid_ratio < 0.5:
+                        st.caption("⚠️ Many messages don't follow the spec. Use this tool more!")
+                    elif valid_ratio < 0.8:
+                        st.caption("🟡 Room for improvement.")
+                    else:
+                        st.caption("✅ Great message discipline.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
