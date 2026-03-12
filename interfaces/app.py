@@ -557,124 +557,276 @@ with tab_stats:
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_multi:
     st.subheader("Multi-Repo Dashboard")
-    st.caption("Overview and comparison across all registered repositories.")
+    st.caption("Unified view across all registered repositories.")
 
     registry_m = get_registry()
-    all_repos = registry_m.all()
+    all_repos  = registry_m.all()
 
     if not all_repos:
-        st.info("No repositories registered yet. Use the sidebar to add repos.")
+        st.info("No repositories registered yet. Use the sidebar ➕ to add repos.")
     else:
-        st.write("**Registered Repositories**")
+        # ── Repo cards (always visible) ───────────────────────────────────────
         card_cols = st.columns(min(len(all_repos), 3))
         for i, repo in enumerate(all_repos):
             with card_cols[i % 3]:
-                ok = repo.exists() and repo.is_git_repo()
+                ok   = repo.exists() and repo.is_git_repo()
                 icon = "✅" if ok else "❌"
                 with st.container(border=True):
                     st.markdown(f"**{icon} {repo.name}**")
                     if ok:
-                        st.caption(f"Branch: `{repo.current_branch()}`")
-                        st.caption(f"Commits: `{repo.commit_count()}`")
-                        staged   = "🟡 staged"   if repo.has_staged_changes()   else ""
-                        unstaged = "🔴 unstaged" if repo.has_unstaged_changes() else ""
-                        flags = "  ".join(f for f in [staged, unstaged] if f) or "clean"
-                        st.caption(flags)
+                        staged   = "🟡" if repo.has_staged_changes()   else ""
+                        unstaged = "🔴" if repo.has_unstaged_changes() else ""
+                        flags    = " ".join(f for f in [staged, unstaged] if f) or "✨ clean"
+                        st.caption(f"Branch `{repo.current_branch()}` · {repo.commit_count()} commits · {flags}")
                     else:
-                        st.caption("⚠️ Path not found or not a git repo")
+                        st.caption("⚠️ Not a valid git repo")
                     st.caption(f"`{repo.local_path}`")
                     if repo.remote_url:
-                        st.caption(f"[Remote]({repo.remote_url})")
+                        short = repo.remote_url.replace("https://github.com/", "")
+                        st.caption(f"[{short}]({repo.remote_url})")
 
         st.divider()
 
+        # ── Analysis controls ─────────────────────────────────────────────────
         valid_repos = [r for r in all_repos if r.exists() and r.is_git_repo()]
         if not valid_repos:
             st.warning("No valid git repositories found.")
         else:
-            st.write("**Comparative Analysis**")
-            multi_max = st.slider("Max commits per repo", 50, 500, 200, key="multi_max")
+            ctl_l, ctl_r = st.columns([1, 4])
+            with ctl_l:
+                multi_max = st.number_input("Max commits / repo", 50, 1000, 200,
+                                            key="multi_max")
+                run_btn = st.button("Run Analysis", type="primary",
+                                    use_container_width=True)
 
-            if st.button("Run Analysis", type="primary"):
+            if run_btn:
                 results = {}
-                prog = st.progress(0, text="Starting...")
+                prog = st.progress(0, text="Starting…")
                 for idx, repo in enumerate(valid_repos):
-                    prog.progress(idx / len(valid_repos), text=f"Analysing {repo.name}...")
+                    prog.progress(idx / len(valid_repos),
+                                  text=f"Analysing {repo.name}…")
                     try:
-                        results[repo.name] = RepoStats(repo.local_path).analyse(multi_max)
+                        results[repo.name] = RepoStats(repo.local_path).analyse(int(multi_max))
                     except Exception as e:
                         st.warning(f"{repo.name}: {e}")
-                prog.progress(1.0, text="Done")
                 prog.empty()
                 st.session_state["multi_results"] = results
-                st.rerun()
 
+            # ── Sub-tabs (only shown after analysis) ──────────────────────────
             if "multi_results" in st.session_state and st.session_state["multi_results"]:
                 results = st.session_state["multi_results"]
+                import pandas as pd
 
-                st.write("**Commit Count per Repo**")
-                try:
-                    import pandas as pd
-                    import altair as alt
+                sub_overview, sub_commits, sub_heatmap, sub_files, sub_timeline = st.tabs([
+                    "Overview", "Commit Count", "Type Heatmap",
+                    "Hot Files", "Timeline",
+                ])
+
+                # ── Sub-tab 1: Overview table ─────────────────────────────────
+                with sub_overview:
+                    rows = []
+                    for name, r in results.items():
+                        top_type = max(r.type_distribution, key=r.type_distribution.get, default="—")
+                        rows.append({
+                            "Repo":        name,
+                            "Commits":     r.total_commits,
+                            "Contributors":len(r.authors),
+                            "Top type":    top_type,
+                            "Since":       r.date_range[0],
+                            "Latest":      r.date_range[1],
+                        })
+                    st.dataframe(pd.DataFrame(rows), use_container_width=True,
+                                 hide_index=True)
+
+                # ── Sub-tab 2: Commit count bar ───────────────────────────────
+                with sub_commits:
                     commit_df = pd.DataFrame([
-                        {"Repo": n, "Commits": r.total_commits, "Contributors": len(r.authors)}
+                        {"Repo": n, "Commits": r.total_commits,
+                         "Contributors": len(r.authors)}
                         for n, r in results.items()
                     ])
-                    st.altair_chart(
-                        alt.Chart(commit_df).mark_bar().encode(
-                            x=alt.X("Repo:N", title=""),
-                            y=alt.Y("Commits:Q"),
-                            color=alt.Color("Repo:N", legend=None),
-                            tooltip=["Repo", "Commits", "Contributors"],
-                        ).properties(height=220),
-                        use_container_width=True,
-                    )
-                except ImportError:
-                    import pandas as pd
-                    st.dataframe(pd.DataFrame([
-                        {"Repo": n, "Commits": r.total_commits, "Contributors": len(r.authors)}
-                        for n, r in results.items()
-                    ]), use_container_width=True, hide_index=True)
+                    try:
+                        import altair as alt
+                        bar = (
+                            alt.Chart(commit_df)
+                            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                            .encode(
+                                x=alt.X("Repo:N", title="", axis=alt.Axis(labelAngle=0)),
+                                y=alt.Y("Commits:Q", title="Total commits"),
+                                color=alt.Color("Repo:N", legend=None),
+                                tooltip=["Repo", "Commits", "Contributors"],
+                            )
+                        )
+                        text = bar.mark_text(dy=-8, fontSize=13).encode(
+                            text="Commits:Q"
+                        )
+                        st.altair_chart((bar + text).properties(height=300),
+                                        use_container_width=True)
 
-                st.divider()
-                st.write("**Commit Type Distribution Heatmap**")
-                try:
-                    import pandas as pd
-                    import altair as alt
-                    all_types = sorted({t for r in results.values() for t in r.type_distribution})
+                        # contributor side-by-side
+                        st.write("**Contributors per Repo**")
+                        contrib = (
+                            alt.Chart(commit_df)
+                            .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4,
+                                      color="#f4a261")
+                            .encode(
+                                x=alt.X("Repo:N", title="", axis=alt.Axis(labelAngle=0)),
+                                y=alt.Y("Contributors:Q"),
+                                tooltip=["Repo", "Contributors"],
+                            )
+                        )
+                        st.altair_chart(contrib.properties(height=200),
+                                        use_container_width=True)
+                    except ImportError:
+                        st.dataframe(commit_df, use_container_width=True, hide_index=True)
+
+                # ── Sub-tab 3: Type heatmap ───────────────────────────────────
+                with sub_heatmap:
+                    all_types = sorted({t for r in results.values()
+                                        for t in r.type_distribution})
                     heat_rows = []
                     for name, r in results.items():
                         total = r.total_commits or 1
                         for t in all_types:
                             cnt = r.type_distribution.get(t, 0)
-                            heat_rows.append({"Repo": name, "Type": t,
-                                              "Pct": round(cnt / total * 100, 1), "Count": cnt})
-                    st.altair_chart(
-                        alt.Chart(pd.DataFrame(heat_rows)).mark_rect().encode(
-                            x=alt.X("Type:N"),
-                            y=alt.Y("Repo:N", title=""),
-                            color=alt.Color("Pct:Q", scale=alt.Scale(scheme="blues"), title="%"),
-                            tooltip=["Repo", "Type", "Count", "Pct"],
-                        ).properties(height=max(120, len(results) * 40)),
-                        use_container_width=True,
-                    )
-                except ImportError:
-                    for name, r in results.items():
-                        total = r.total_commits or 1
-                        st.write(f"**{name}**")
-                        import pandas as pd
-                        st.dataframe(pd.DataFrame([
-                            {t: f"{c/total*100:.0f}%" for t, c in r.type_distribution.items()}
-                        ]), use_container_width=True, hide_index=True)
+                            heat_rows.append({
+                                "Repo": name, "Type": t,
+                                "Pct": round(cnt / total * 100, 1),
+                                "Count": cnt,
+                            })
+                    heat_df = pd.DataFrame(heat_rows)
 
-                st.divider()
-                st.write("**Top Changed Files per Repo**")
-                file_cols = st.columns(len(results))
-                for col, (name, r) in zip(file_cols, results.items()):
-                    with col:
-                        st.markdown(f"**{name}**")
-                        for fpath, cnt in r.top_files[:8]:
-                            st.caption(f"`{fpath.split('/')[-1]}` — {cnt}")
+                    try:
+                        import altair as alt
+                        n_repos = len(results)
+                        n_types = len(all_types)
+                        cell_h  = max(40, min(80, 300 // n_repos))
+                        cell_w_total = max(400, n_types * 60)
+
+                        heatmap = (
+                            alt.Chart(heat_df)
+                            .mark_rect()
+                            .encode(
+                                x=alt.X("Type:N", title="Commit Type",
+                                        axis=alt.Axis(labelAngle=-30)),
+                                y=alt.Y("Repo:N", title="",
+                                        axis=alt.Axis(labelLimit=200)),
+                                color=alt.Color(
+                                    "Pct:Q",
+                                    scale=alt.Scale(scheme="blues"),
+                                    title="% of commits",
+                                ),
+                                tooltip=["Repo", "Type",
+                                         alt.Tooltip("Count:Q", title="Commits"),
+                                         alt.Tooltip("Pct:Q",   title="%")],
+                            )
+                            .properties(
+                                height=max(160, n_repos * cell_h),
+                                width=cell_w_total,
+                            )
+                        )
+                        # Overlay text labels
+                        text_layer = (
+                            alt.Chart(heat_df[heat_df["Count"] > 0])
+                            .mark_text(fontSize=11, color="white")
+                            .encode(
+                                x=alt.X("Type:N"),
+                                y=alt.Y("Repo:N"),
+                                text=alt.Text("Pct:Q", format=".0f"),
+                            )
+                        )
+                        st.altair_chart((heatmap + text_layer),
+                                        use_container_width=True)
+                    except ImportError:
+                        pivot = heat_df.pivot(index="Repo", columns="Type",
+                                              values="Pct").fillna(0)
+                        st.dataframe(pivot.style.format("{:.0f}%"),
+                                     use_container_width=True)
+
+                # ── Sub-tab 4: Hot files ──────────────────────────────────────
+                with sub_files:
+                    try:
+                        import altair as alt
+                        file_rows = []
+                        for name, r in results.items():
+                            for fpath, cnt in r.top_files[:10]:
+                                file_rows.append({
+                                    "Repo": name,
+                                    "File": fpath.split("/")[-1],
+                                    "Full path": fpath,
+                                    "Changes": cnt,
+                                })
+                        file_df = pd.DataFrame(file_rows)
+                        chart = (
+                            alt.Chart(file_df)
+                            .mark_bar(cornerRadiusTopRight=4,
+                                      cornerRadiusBottomRight=4)
+                            .encode(
+                                x=alt.X("Changes:Q", title="Number of changes"),
+                                y=alt.Y("File:N", sort="-x", title=""),
+                                color=alt.Color("Repo:N", title="Repo"),
+                                tooltip=["Repo", "Full path", "Changes"],
+                            )
+                            .properties(
+                                height=max(250, len(file_df) * 22),
+                            )
+                        )
+                        st.altair_chart(chart, use_container_width=True)
+                    except ImportError:
+                        for name, r in results.items():
+                            st.write(f"**{name}**")
+                            st.dataframe(
+                                pd.DataFrame(r.top_files[:10],
+                                             columns=["File", "Changes"]),
+                                use_container_width=True, hide_index=True,
+                            )
+
+                # ── Sub-tab 5: Timeline ───────────────────────────────────────
+                with sub_timeline:
+                    st.caption("Monthly commit activity per repository.")
+                    import subprocess, re
+                    timeline_rows = []
+                    for name, repo_entry in [(r.name, r) for r in valid_repos
+                                             if r.name in results]:
+                        out = subprocess.run(
+                            ["git", "log", f"--max-count={int(multi_max)}",
+                             "--pretty=format:%ad", "--date=format:%Y-%m"],
+                            cwd=repo_entry.local_path,
+                            capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
+                        ).stdout.strip()
+                        from collections import Counter
+                        month_counts = Counter(out.splitlines())
+                        for month, cnt in sorted(month_counts.items()):
+                            timeline_rows.append({
+                                "Repo": name,
+                                "Month": month,
+                                "Commits": cnt,
+                            })
+
+                    if timeline_rows:
+                        tl_df = pd.DataFrame(timeline_rows)
+                        try:
+                            import altair as alt
+                            line = (
+                                alt.Chart(tl_df)
+                                .mark_line(point=True)
+                                .encode(
+                                    x=alt.X("Month:T", title="Month",
+                                            axis=alt.Axis(format="%Y-%m",
+                                                          labelAngle=-30)),
+                                    y=alt.Y("Commits:Q", title="Commits"),
+                                    color=alt.Color("Repo:N"),
+                                    tooltip=["Repo", "Month", "Commits"],
+                                )
+                                .properties(height=320)
+                            )
+                            st.altair_chart(line, use_container_width=True)
+                        except ImportError:
+                            st.dataframe(tl_df, use_container_width=True,
+                                         hide_index=True)
+                    else:
+                        st.info("No timeline data available.")
 
 
 # TAB 6 — History Clusters
