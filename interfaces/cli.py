@@ -325,6 +325,98 @@ def stats(
     console.print(file_table)
 
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# revert
+# ══════════════════════════════════════════════════════════════════════════════
+@app.command()
+def revert(
+    repo:    str = typer.Option(".", "--repo",    help="Path to git repository"),
+    model:   str = typer.Option("deepseek-chat", "--model", help="LLM model name"),
+    backend: str = typer.Option(None,            "--backend", help="openai/anthropic/ollama"),
+    max:     int = typer.Option(20,              "--max",  help="Number of recent commits to list"),
+    hash:    str = typer.Option(None,            "--hash", help="Commit hash to revert (skip interactive selection)"),
+):
+    """Analyse the impact of reverting a commit, then optionally execute git revert."""
+    from mycore import CommitReverter
+
+    rv = CommitReverter(repo_path=repo, model=model, backend=backend)
+
+    # ── Select commit ──────────────────────────────────────────────────────
+    if hash:
+        target_hash = hash
+        target_subject = "(provided via --hash)"
+    else:
+        commits = rv.list_commits(max)
+        if not commits:
+            console.print("[red]No commits found.[/red]")
+            raise typer.Exit(1)
+
+        table = Table(title=f"Recent {len(commits)} Commits", show_lines=False)
+        table.add_column("#",       style="dim",   width=4)
+        table.add_column("Hash",    style="cyan",  width=9)
+        table.add_column("Date",    style="dim",   width=12)
+        table.add_column("Author",  style="green", width=16)
+        table.add_column("Subject", min_width=40)
+
+        for i, c in enumerate(commits, 1):
+            table.add_row(str(i), c["hash"], c["date"],
+                          c["author"][:15], c["subject"][:60])
+        console.print(table)
+
+        idx = typer.prompt("Enter commit number to revert", default=1)
+        try:
+            chosen = commits[int(idx) - 1]
+        except (IndexError, ValueError):
+            console.print("[red]Invalid selection.[/red]")
+            raise typer.Exit(1)
+
+        target_hash    = chosen["hash"]
+        target_subject = chosen["subject"]
+
+    console.print(f"\n[bold]Selected:[/bold] [cyan]{target_hash}[/cyan] — {target_subject}")
+
+    # ── Analyse impact ─────────────────────────────────────────────────────
+    with console.status("[bold yellow]Analysing revert impact with LLM...[/bold yellow]"):
+        analysis = rv.analyse(target_hash)
+
+    panel_content = (
+        f"[bold]Impact:[/bold] {analysis.impact_summary}\n\n"
+        + (("\n".join(f"  [yellow]- {r}[/yellow]" for r in analysis.risks) + "\n\n") if analysis.risks else "")
+        + (f"[dim]Affected areas: {', '.join(analysis.affected_areas)}[/dim]" if analysis.affected_areas else "")
+    )
+    console.print(Panel(panel_content, title="[bold red]Revert Impact Analysis[/bold red]",
+                        border_style="red"))
+    console.print(f"\n[bold]Suggested revert message:[/bold]\n  [green]{analysis.revert_message}[/green]\n")
+
+    # ── Confirm ────────────────────────────────────────────────────────────
+    if not typer.confirm("Proceed with revert?", default=False):
+        console.print("[dim]Aborted.[/dim]")
+        raise typer.Exit(0)
+
+    custom_msg = typer.prompt(
+        "Revert message (press Enter to use suggestion)",
+        default=analysis.revert_message,
+    )
+
+    # ── Execute ────────────────────────────────────────────────────────────
+    with console.status("[bold]Executing git revert...[/bold]"):
+        ok, output = rv.revert(target_hash, custom_msg)
+
+    if ok:
+        console.print(Panel(
+            f"[green]Revert committed successfully.[/green]\n\n{output}",
+            title="Success", border_style="green",
+        ))
+    else:
+        console.print(Panel(
+            f"[red]Revert failed:[/red]\n{output}",
+            title="Error", border_style="red",
+        ))
+        rv.abort_revert()
+        console.print("[yellow]Working tree restored (revert aborted).[/yellow]")
+        raise typer.Exit(1)
+
 # ══════════════════════════════════════════════════════════════════════════════
 # validate
 # ══════════════════════════════════════════════════════════════════════════════
