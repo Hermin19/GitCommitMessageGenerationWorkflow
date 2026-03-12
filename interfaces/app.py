@@ -127,9 +127,9 @@ with st.sidebar:
 st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM")
 
-tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_cluster = st.tabs([
+tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_branch, tab_revert, tab_cluster = st.tabs([
     "Generate Commit", "Code Review", "Changelog", "PR Description",
-    "Stats", "Multi-Repo", "History Clusters"
+    "Stats", "Multi-Repo", "Branch", "Revert", "History Clusters"
 ])
 
 
@@ -831,6 +831,176 @@ with tab_multi:
 
 # TAB 6 — History Clusters
 # ══════════════════════════════════════════════════════════════════════════════
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 7 — Branch Naming Advisor
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_branch:
+    st.subheader("Branch Naming Advisor")
+    st.caption("Describe your task and get 3 convention-compliant branch name suggestions.")
+
+    col_in, col_out = st.columns([1, 1], gap="large")
+
+    with col_in:
+        task_desc = st.text_area(
+            "Task description",
+            placeholder="e.g. Add OAuth2 login with Google and GitHub providers",
+            height=120, key="branch_task",
+        )
+        if st.button("Suggest Branch Names", type="primary",
+                     use_container_width=True, key="branch_btn"):
+            if not task_desc.strip():
+                st.warning("Please enter a task description.")
+            else:
+                with st.spinner("Generating suggestions..."):
+                    try:
+                        from mycore import BranchAdvisor
+                        advisor = BranchAdvisor(model=model, backend=backend)
+                        suggestions = advisor.suggest(task_desc)
+                        st.session_state["branch_suggestions"] = suggestions
+                    except Exception as e:
+                        st.error(str(e))
+
+    with col_out:
+        if "branch_suggestions" in st.session_state:
+            suggestions = st.session_state["branch_suggestions"]
+            st.write("**Suggestions — click to select:**")
+            for s in suggestions:
+                with st.container(border=True):
+                    st.code(s, language=None)
+                    c1, c2 = st.columns(2)
+                    with c1:
+                        if st.button("checkout -b", key=f"co_{s}",
+                                     use_container_width=True):
+                            import subprocess
+                            r = subprocess.run(
+                                ["git", "checkout", "-b", s],
+                                cwd=repo_path, capture_output=True,
+                                text=True, encoding="utf-8", errors="replace",
+                            )
+                            if r.returncode == 0:
+                                st.success(f"Switched to new branch `{s}`")
+                            else:
+                                st.error(r.stderr)
+                    with c2:
+                        if st.button("Copy", key=f"cp_{s}",
+                                     use_container_width=True):
+                            st.session_state["copied_branch"] = s
+                            st.toast(f"Copied: {s}")
+        else:
+            st.info("Suggestions will appear here after generation.")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# TAB 8 — Commit Reverter
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_revert:
+    st.subheader("Commit Reverter")
+    st.caption("Select a commit, get LLM impact analysis, then safely revert with one click.")
+
+    col_list, col_detail = st.columns([1, 1], gap="large")
+
+    with col_list:
+        st.write("**Recent Commits**")
+        n_commits = st.slider("Show last N commits", 5, 50, 15, key="revert_n")
+
+        if st.button("Load Commits", use_container_width=True, key="revert_load"):
+            try:
+                from mycore import CommitReverter
+                rv = CommitReverter(repo_path=repo_path,
+                                    model=model, backend=backend)
+                commits = rv.list_commits(n_commits)
+                st.session_state["revert_commits"] = commits
+                st.session_state["revert_rv"] = rv
+            except Exception as e:
+                st.error(str(e))
+
+        if "revert_commits" in st.session_state:
+            commits = st.session_state["revert_commits"]
+            for c in commits:
+                label = f"`{c['hash']}` {c['date']}  {c['subject'][:45]}"
+                selected = st.session_state.get("revert_selected", {})
+                is_sel = selected.get("hash") == c["hash"]
+                btn_label = "✅ Selected" if is_sel else "Select"
+                with st.container(border=is_sel):
+                    ca, cb = st.columns([4, 1])
+                    with ca:
+                        st.markdown(f"`{c['hash']}` **{c['subject'][:50]}**")
+                        st.caption(f"{c['date']} · {c['author']}")
+                    with cb:
+                        if st.button(btn_label, key=f"sel_{c['hash']}",
+                                     use_container_width=True):
+                            st.session_state["revert_selected"] = c
+                            st.session_state.pop("revert_analysis", None)
+                            st.rerun()
+
+    with col_detail:
+        selected = st.session_state.get("revert_selected")
+        if not selected:
+            st.info("Select a commit on the left to analyse.")
+        else:
+            st.write(f"**Selected:** `{selected['hash']}` — {selected['subject']}")
+            st.caption(f"{selected['date']} · {selected['author']}")
+
+            if st.button("Analyse Impact", type="primary",
+                         use_container_width=True, key="revert_analyse"):
+                with st.spinner("LLM is analysing the impact of reverting..."):
+                    try:
+                        rv = st.session_state.get("revert_rv")
+                        if not rv:
+                            from mycore import CommitReverter
+                            rv = CommitReverter(repo_path=repo_path,
+                                               model=model, backend=backend)
+                        analysis = rv.analyse(selected["hash"])
+                        st.session_state["revert_analysis"] = analysis
+                    except Exception as e:
+                        st.error(str(e))
+
+            if "revert_analysis" in st.session_state:
+                a = st.session_state["revert_analysis"]
+
+                st.divider()
+                st.write("**Impact Analysis**")
+                st.info(a.impact_summary)
+
+                if a.risks:
+                    st.write("**Risks if reverted:**")
+                    for risk in a.risks:
+                        st.warning(f"⚠️ {risk}")
+
+                if a.affected_areas:
+                    st.write("**Affected areas:** "
+                             + "  ".join(f"`{x}`" for x in a.affected_areas))
+
+                st.divider()
+                st.write("**Revert Commit Message**")
+                revert_msg = st.text_input(
+                    "Edit if needed",
+                    value=a.revert_message,
+                    key="revert_msg_input",
+                )
+
+                st.error("⚠️ This will create a new commit that undoes the selected commit.")
+                confirm = st.checkbox("I understand, proceed with revert", key="revert_confirm")
+                if confirm:
+                    if st.button("Execute Revert", type="primary",
+                                 use_container_width=True, key="revert_exec"):
+                        rv = st.session_state.get("revert_rv")
+                        with st.spinner("Reverting..."):
+                            ok, msg = rv.revert(selected["hash"], revert_msg)
+                        if ok:
+                            st.success(f"Reverted successfully!")
+                            st.code(msg)
+                            # Clear state
+                            for k in ["revert_selected","revert_analysis","revert_confirm"]:
+                                st.session_state.pop(k, None)
+                        else:
+                            st.error(f"Revert failed: {msg}")
+                            if st.button("Abort Revert", key="revert_abort"):
+                                rv.abort_revert()
+                                st.warning("Revert aborted, working tree restored.")
+
+
 with tab_cluster:
     st.subheader("Commit History Clusters")
     st.caption("Semantic clustering of commit history to identify style patterns.")
