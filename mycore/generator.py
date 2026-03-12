@@ -12,7 +12,7 @@ You MUST follow the Conventional Commits specification exactly:
 Rules:
 - type must be one of: feat, fix, docs, style, refactor, perf, test, chore, ci, build
 - scope is optional, lowercase, e.g. (auth), (api), (ui)
-- subject: imperative mood, lowercase start, no period, max 72 chars
+- subject: imperative mood, lowercase start, no period, max 100 chars
 - Output ONLY the commit message — no explanation, no markdown, no extra text.
 
 Examples:
@@ -140,16 +140,16 @@ class CommitMessageGenerator:
         )
         return response.choices[0].message.content
 
-    def _call_anthropic(self, user_prompt: str) -> str:
-        import anthropic
-        client = anthropic.Anthropic()
-        response = client.messages.create(
-            model=self.model,
-            max_tokens=self.max_tokens,
-            system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": user_prompt}],
-        )
-        return response.content[0].text
+    # def _call_anthropic(self, user_prompt: str) -> str:
+    #     import anthropic
+    #     client = anthropic.Anthropic()
+    #     response = client.messages.create(
+    #         model=self.model,
+    #         max_tokens=self.max_tokens,
+    #         system=SYSTEM_PROMPT,
+    #         messages=[{"role": "user", "content": user_prompt}],
+    #     )
+    #     return response.content[0].text
 
     def _call_ollama(self, user_prompt: str) -> str:
         import requests
