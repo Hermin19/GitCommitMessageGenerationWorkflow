@@ -105,36 +105,97 @@ class DiffCleaner:
         # Compress context lines inside each hunk
         return self._compress_context("\n".join(out))
 
+    # Context lines that are structurally meaningful even when unchanged.
+    # These help the LLM understand *where* in the code a change occurs.
+    _SEMANTIC_ANCHOR_RE = re.compile(
+        r"^\s*("
+        # Python
+        r"def |class |async def |lambda "
+        r"|@\w+"                               # decorators
+        # JS / TS
+        r"|function |const |let |var |=>"
+        r"|class |interface |type |enum "
+        r"|export |import "
+        # Java / C# / C++ / Go
+        r"|public |private |protected |static |override "
+        r"|void |int |bool |string |float |double "
+        r"|struct |impl |fn |func "
+        # General structural
+        r"|if |else|elif |for |while |switch |case |try |catch |finally "
+        r"|return |raise |throw |yield "
+        r"|#\s*(region|pragma|include|define)"
+        r")"
+    )
+
     def _compress_context(self, block: str) -> str:
-        """Within each hunk, keep at most `self.context_lines` unchanged lines
-        between changed lines, and trim leading/trailing context."""
+        """Semantic-aware context compression.
+
+        Unchanged context lines are kept when they:
+          1. Fall within the first ``context_lines`` physical lines after a
+             hunk header or changed line  (original behaviour), OR
+          2. Match ``_SEMANTIC_ANCHOR_RE`` — function/class signatures,
+             control-flow keywords, decorators, etc. — regardless of their
+             physical position, because they anchor the LLM's understanding
+             of where in the code the change occurs.
+
+        Lines that are neither changed nor semantically anchored AND exceed
+        the physical budget are replaced with a single ``[... N lines ...]``
+        placeholder so the reader still knows content was omitted.
+        """
         if self.context_lines < 0:
-            return block  # no compression requested
+            return block  # compression disabled
 
         lines = block.splitlines()
         result: List[str] = []
-        consecutive_context = 0
+        consecutive_context = 0   # physical unchanged-line counter
+        skipped = 0               # lines dropped since last non-skipped line
+
+        def _flush_skipped() -> None:
+            nonlocal skipped
+            if skipped > 0:
+                result.append(f" [... {skipped} unchanged lines ...]")
+                skipped = 0
 
         for line in lines:
-            # hunk headers, file headers always pass through
+            # ── structural headers always pass through ────────────────────
             if (line.startswith("@@")
                     or line.startswith("diff ")
                     or line.startswith("--- ")
                     or line.startswith("+++ ")):
+                _flush_skipped()
                 consecutive_context = 0
                 result.append(line)
                 continue
 
-            is_context = line.startswith(" ") or (line == "")
-            if is_context:
-                consecutive_context += 1
-                if consecutive_context <= self.context_lines:
-                    result.append(line)
-                # else: silently drop excess context
-            else:
+            is_context = line.startswith(" ") or line == ""
+
+            if not is_context:
+                # Changed line (+/-): always keep, reset counter
+                _flush_skipped()
                 consecutive_context = 0
                 result.append(line)
+                continue
 
+            # ── unchanged context line ────────────────────────────────────
+            content = line[1:] if line.startswith(" ") else line
+
+            # Semantic anchor: keep unconditionally regardless of position
+            if self._SEMANTIC_ANCHOR_RE.match(content):
+                _flush_skipped()
+                consecutive_context = 0   # reset physical budget after anchor
+                result.append(line)
+                continue
+
+            # Within physical budget: keep
+            consecutive_context += 1
+            if consecutive_context <= self.context_lines:
+                _flush_skipped()
+                result.append(line)
+            else:
+                # Over budget and not a semantic anchor: drop & track
+                skipped += 1
+
+        _flush_skipped()
         return "\n".join(result)
 
     # ── token estimator (rough) ───────────────────────────────────────────────
