@@ -69,6 +69,14 @@ try:
     ]
     print(f"[INFO] Starting: {app_path}")
     print(f"[INFO] _internal: {internal}")
+
+    # Auto-open browser after 3 seconds in a background thread
+    import threading, webbrowser, time
+    def _open_browser():
+        time.sleep(3)
+        webbrowser.open("http://localhost:8501")
+    threading.Thread(target=_open_browser, daemon=True).start()
+
     stcli.main()
 except Exception as e:
     print(f"[ERROR] Failed to start Streamlit: {e}")
