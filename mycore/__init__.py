@@ -19,11 +19,14 @@ from .schemas import (
     PRDescription, QAResult, QAMessage,
 )
 
+from .hook_manager  import HookManager, HookStatus
+
 __all__ = [
     "GitDiffParser", "CommitMessageGenerator", "CommitValidator",
     "CommitCluster", "CodeReviewer", "ChangelogGenerator",
     "PRDescriptionGenerator", "GitHistoryQA", "RepoStats", "RepoRegistry", "RepoEntry",
     "BranchAdvisor", "CommitReverter", "RevertAnalysis",
+    "HookManager", "HookStatus",
     "DiffContext", "ValidationResult", "ClusterResult",
     "ReviewResult", "ReviewIssue",
     "ChangelogEntry", "ChangelogResult",

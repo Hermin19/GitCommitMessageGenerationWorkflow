@@ -123,6 +123,55 @@ with st.sidebar:
     st.divider()
     top_k = st.slider("Candidates (top-k)", 1, 5, 3)
 
+    # ── Git Hook Management ───────────────────────────────────────────────────
+    st.divider()
+    with st.expander("🪝 Git Hook Management", expanded=False):
+        st.caption("Install hooks into `.git/hooks/` to enforce rules automatically on every commit.")
+        from mycore.hook_manager import HookManager, HookStatus
+
+        _hmgr = HookManager(repo_path=repo_path)
+
+        for _hname, _hdesc in [
+            ("commit-msg", "Validate commit message format (blocks bad messages)"),
+            ("pre-commit", "Warn when staged diff is very large (>6000 tokens)"),
+        ]:
+            _hst = _hmgr.status(_hname)
+            _col1, _col2 = st.columns([2, 1])
+            with _col1:
+                if _hst.installed:
+                    st.success(f"✅ **{_hname}**")
+                else:
+                    st.warning(f"⬜ **{_hname}**")
+                st.caption(_hdesc)
+            with _col2:
+                if _hst.installed:
+                    if st.button("Remove", key=f"hook_rm_{_hname}",
+                                 use_container_width=True):
+                        _r = _hmgr.remove(_hname)
+                        st.toast(_r.message)
+                        st.rerun()
+                else:
+                    if st.button("Install", key=f"hook_inst_{_hname}",
+                                 use_container_width=True, type="primary"):
+                        _r = _hmgr.install(_hname)
+                        if _r.installed:
+                            st.toast(f"✅ {_hname} hook installed.")
+                            st.rerun()
+                        else:
+                            # Foreign hook conflict — offer force install
+                            st.session_state[f"hook_conflict_{_hname}"] = _r.message
+
+            # Foreign hook conflict warning + force option
+            _conflict_key = f"hook_conflict_{_hname}"
+            if st.session_state.get(_conflict_key):
+                st.error(st.session_state[_conflict_key])
+                if st.button(f"Force install (backup existing)", 
+                             key=f"hook_force_{_hname}", use_container_width=True):
+                    _r2 = _hmgr.install_force(_hname)
+                    st.toast(_r2.message)
+                    st.session_state.pop(_conflict_key, None)
+                    st.rerun()
+
 # ── Title ─────────────────────────────────────────────────────────────────────
 st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM")
@@ -136,6 +185,38 @@ tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_revert, ta
 # ══════════════════════════════════════════════════════════════════════════════
 # TAB 1 — Generate Commit
 # ══════════════════════════════════════════════════════════════════════════════
+
+# ── Generate history helpers ──────────────────────────────────────────────────
+import json as _json_gh
+import datetime as _dt_gh
+from pathlib import Path as _Path_gh
+
+def _append_gen_history(repo_path: str, message: str, hint: str,
+                         files: list, action: str) -> None:
+    """Append a successful commit to .git/gcmg_gen_history.json."""
+    try:
+        hp = _Path_gh(repo_path) / ".git" / "gcmg_gen_history.json"
+        hist = _json_gh.loads(hp.read_text(encoding="utf-8")) if hp.exists() else []
+        hist.append({
+            "time":    _dt_gh.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "action":  action,           # "commit" or "commit+push"
+            "message": message,
+            "hint":    hint,
+            "files":   files,
+        })
+        hist = hist[-30:]                # keep last 30 entries
+        hp.write_text(_json_gh.dumps(hist, ensure_ascii=False, indent=2),
+                      encoding="utf-8")
+    except Exception:
+        pass
+
+def _load_gen_history(repo_path: str) -> list:
+    try:
+        hp = _Path_gh(repo_path) / ".git" / "gcmg_gen_history.json"
+        return _json_gh.loads(hp.read_text(encoding="utf-8")) if hp.exists() else []
+    except Exception:
+        return []
+
 with tab_gen:
     col_left, col_right = st.columns([1, 1], gap="large")
 
@@ -312,7 +393,8 @@ with tab_gen:
                     if live_res.valid:
                         st.success("✅ Format valid — ready to commit.")
                     else:
-                        st.error(f"❌ {live_res.error}  \n"
+                        _err_msg = ", ".join(live_res.errors) if live_res.errors else "Invalid format"
+                        st.error(f"❌ {_err_msg}  \n"
                                  f"Suggestion: `{live_res.suggested_fix or '—'}`")
 
                     col_a, col_b, col_c = st.columns(3)
@@ -343,6 +425,9 @@ with tab_gen:
                                     encoding="utf-8", errors="replace",
                                 )
                                 if r.returncode == 0:
+                                    _hint_saved = st.session_state.get("gen_hint", "")
+                                    _files_saved = st.session_state.get("gen_ctx").files_changed if "gen_ctx" in st.session_state else []
+                                    _append_gen_history(repo_path, edited, _hint_saved, _files_saved, "commit")
                                     st.success("Committed!")
                                     st.code(r.stdout)
                                     st.session_state.pop("chosen", None)
@@ -374,6 +459,9 @@ with tab_gen:
                                             encoding="utf-8", errors="replace",
                                         )
                                     if r_push.returncode == 0:
+                                        _hint_saved = st.session_state.get("gen_hint", "")
+                                        _files_saved = st.session_state.get("gen_ctx").files_changed if "gen_ctx" in st.session_state else []
+                                        _append_gen_history(repo_path, edited, _hint_saved, _files_saved, "commit+push")
                                         st.success("Pushed successfully!")
                                         st.code(r_push.stdout or r_push.stderr)
                                         st.session_state.pop("chosen", None)
@@ -389,6 +477,28 @@ with tab_gen:
                                             ).stdout.strip()
                                             st.info(f"Tip: run `git push --set-upstream origin {branch}` once to set the upstream.")
 
+
+# ══════════════════════════════════════════════════════════════════════════════
+# Generate History panel (bottom of tab_gen)
+# ══════════════════════════════════════════════════════════════════════════════
+with tab_gen:
+    st.divider()
+    with st.expander("📋 Recent commits via this tool", expanded=False):
+        _hist = _load_gen_history(repo_path)
+        if not _hist:
+            st.caption("No history yet — history is recorded after each successful commit.")
+        else:
+            for _entry in reversed(_hist):
+                _action_icon = "🚀" if _entry.get("action") == "commit+push" else "✅"
+                with st.container(border=True):
+                    hc1, hc2 = st.columns([3, 1])
+                    hc1.markdown(f"{_action_icon} `{_entry.get('message', '')}`")
+                    hc2.caption(_entry.get("time", ""))
+                    if _entry.get("hint"):
+                        st.caption(f"💬 Intent: {_entry['hint']}")
+                    if _entry.get("files"):
+                        st.caption("Files: " + ", ".join(f"`{f}`" for f in _entry["files"][:5])
+                                   + (" …" if len(_entry["files"]) > 5 else ""))
 
 # ══════════════════════════════════════════════════════════════════════════════
 # TAB 2 — Code Review
@@ -522,6 +632,54 @@ with tab_review:
                                         st.success(f"Suggestion: {issue.suggestion}")
                 else:
                     st.success("No issues found. Code looks good!")
+
+                # ── Export Markdown ───────────────────────────────────────────
+                st.divider()
+                if st.button("📄 Export Review as Markdown", use_container_width=True, key="rev_export"):
+                    _sev_icon = {"error": "🔴", "warning": "🟡", "info": "🔵"}
+                    _lines = [
+                        f"## Code Review Report",
+                        f"",
+                        f"| Item | Value |",
+                        f"|------|-------|",
+                        f"| Score | **{res.score}/100** |",
+                        f"| Status | {'✅ APPROVED' if res.approved else '❌ NEEDS WORK'} |",
+                        f"| Issues | {len(res.issues)} |",
+                        f"",
+                        f"### Summary",
+                        f"",
+                        f"{res.summary}",
+                        f"",
+                    ]
+                    if res.issues:
+                        _lines += ["### Issues", ""]
+                        for _iss in res.issues:
+                            _ico = _sev_icon.get(_iss.severity, "")
+                            _lines.append(f"#### {_ico} `{_iss.file}` [{_iss.category}] — {_iss.severity.upper()}")
+                            _lines.append(f"")
+                            _lines.append(f"**{_iss.description}**")
+                            if _iss.suggestion:
+                                _lines.append(f"")
+                                _lines.append(f"> 💡 **Suggestion:** {_iss.suggestion}")
+                            _lines.append(f"")
+                    _md = "\n".join(_lines)
+                    st.session_state["rev_md_export"] = _md
+
+                if "rev_md_export" in st.session_state:
+                    st.text_area(
+                        "Markdown (copy and paste into GitHub/GitLab PR comment)",
+                        value=st.session_state["rev_md_export"],
+                        height=280,
+                        key="rev_md_area",
+                    )
+                    st.download_button(
+                        label="⬇️ Download as .md file",
+                        data=st.session_state["rev_md_export"],
+                        file_name="code_review.md",
+                        mime="text/markdown",
+                        use_container_width=True,
+                        key="rev_dl",
+                    )
 
                 # ── Review History ────────────────────────────────────────────
                 if history_path and history_path.exists():
