@@ -227,6 +227,18 @@ with tab_gen:
             if ctx.is_empty:
                 st.warning("Empty diff.")
             else:
+                # ── Developer intent input ────────────────────────────────────
+                user_hint = st.text_area(
+                    "💬 Describe your intent (optional)",
+                    height=80,
+                    key="gen_hint",
+                    placeholder=(
+                        "e.g. 'Mainly optimised the login endpoint performance, "
+                        "also fixed a null-pointer edge case in token expiry.'\n"
+                        "The LLM will combine this with the diff to produce a better message."
+                    ),
+                )
+
                 # Language selector
                 lang_opt = st.radio("Message language", ["English", "中文"], horizontal=True, key="gen_lang")
                 if st.button("Generate", type="primary", use_container_width=True, key="btn_gen"):
@@ -239,6 +251,9 @@ with tab_gen:
                                 st.caption(f"Style injection: {len(style_ex)} examples loaded.")
                             if lang_opt == "中文":
                                 gen.set_language("zh")
+                            # Inject developer hint
+                            if user_hint.strip():
+                                gen.set_user_hint(user_hint.strip())
                             # Inject template rules if config exists
                             try:
                                 from mycore.template_manager import CommitTemplateManager
@@ -254,11 +269,15 @@ with tab_gen:
                             except Exception:
                                 pass
                             st.session_state["candidates"] = gen.generate_candidates(ctx, k=top_k)
+                            # Clear any previous chosen/edited state on regenerate
+                            st.session_state.pop("chosen", None)
+                            st.session_state.pop("edited_msg", None)
                         except Exception as e:
                             st.error(str(e))
 
                 if "candidates" in st.session_state:
                     validator = CommitValidator()
+                    st.write("**Candidates** — click Use this to select, then edit below:")
                     for i, msg in enumerate(st.session_state["candidates"]):
                         res = validator.validate(msg)
                         badge = "✅" if res.valid else "❌"
@@ -266,62 +285,109 @@ with tab_gen:
                         with st.container(border=True):
                             st.markdown(f"{badge} `{msg}`{fix_hint}")
                             if st.button("Use this", key=f"use_{i}"):
-                                st.session_state["chosen"] = msg if res.valid else (res.suggested_fix or msg)
+                                # Pre-fill edit box with best version
+                                st.session_state["chosen"] = msg
+                                st.session_state["edited_msg"] = (
+                                    res.suggested_fix if not res.valid and res.suggested_fix else msg
+                                )
+                                st.rerun()
 
+                # ── Editable result + live validation ─────────────────────────
                 if "chosen" in st.session_state:
                     st.divider()
-                    chosen = st.session_state["chosen"]
-                    st.success(f"Selected: `{chosen}`")
+                    st.write("**✏️ Edit & finalise**")
+                    st.caption("The message below is editable. Validator runs on every keystroke.")
+
+                    edited = st.text_input(
+                        "Commit message",
+                        value=st.session_state.get("edited_msg",
+                                                    st.session_state["chosen"]),
+                        key="edited_msg",
+                        label_visibility="collapsed",
+                    )
+
+                    # Live validation feedback
+                    validator = CommitValidator()
+                    live_res = validator.validate(edited)
+                    if live_res.valid:
+                        st.success("✅ Format valid — ready to commit.")
+                    else:
+                        st.error(f"❌ {live_res.error}  \n"
+                                 f"Suggestion: `{live_res.suggested_fix or '—'}`")
 
                     col_a, col_b, col_c = st.columns(3)
 
                     # ── git commit ────────────────────────────────────────────
                     with col_b:
-                        if st.button("git commit", type="primary", use_container_width=True):
-                            subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
-                            r = subprocess.run(
-                                ["git", "commit", "-m", chosen], cwd=repo_path,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                            )
-                            if r.returncode == 0:
-                                st.session_state["committed"] = True
-                                st.success("Committed!")
-                                st.code(r.stdout)
+                        commit_blocked = not live_res.valid
+                        if st.button("git commit", type="primary",
+                                     use_container_width=True,
+                                     disabled=False):
+                            if not live_res.valid:
+                                st.warning(
+                                    "⚠️ Message does not meet Conventional Commits spec. "
+                                    "Commit anyway?"
+                                )
+                                if st.button("Yes, commit anyway", key="force_commit"):
+                                    _do_commit = True
+                                else:
+                                    _do_commit = False
                             else:
-                                st.session_state["committed"] = False
-                                st.error(r.stderr)
+                                _do_commit = True
+
+                            if _do_commit:
+                                subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
+                                r = subprocess.run(
+                                    ["git", "commit", "-m", edited], cwd=repo_path,
+                                    capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace",
+                                )
+                                if r.returncode == 0:
+                                    st.success("Committed!")
+                                    st.code(r.stdout)
+                                    st.session_state.pop("chosen", None)
+                                    st.session_state.pop("candidates", None)
+                                    st.session_state.pop("edited_msg", None)
+                                else:
+                                    st.error(r.stderr)
 
                     # ── git commit + push ─────────────────────────────────────
                     with col_c:
                         if st.button("commit + push", type="primary", use_container_width=True):
-                            subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
-                            r_commit = subprocess.run(
-                                ["git", "commit", "-m", chosen], cwd=repo_path,
-                                capture_output=True, text=True, encoding="utf-8", errors="replace",
-                            )
-                            if r_commit.returncode != 0:
-                                st.error(f"Commit failed: {r_commit.stderr}")
+                            if not live_res.valid:
+                                st.warning("❌ Please fix the message format before pushing.")
                             else:
-                                st.success("Committed!")
-                                with st.spinner("Pushing..."):
-                                    r_push = subprocess.run(
-                                        ["git", "push"], cwd=repo_path,
-                                        capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                    )
-                                if r_push.returncode == 0:
-                                    st.session_state["committed"] = True
-                                    st.success("Pushed successfully!")
-                                    st.code(r_push.stdout or r_push.stderr)
+                                subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
+                                r_commit = subprocess.run(
+                                    ["git", "commit", "-m", edited], cwd=repo_path,
+                                    capture_output=True, text=True,
+                                    encoding="utf-8", errors="replace",
+                                )
+                                if r_commit.returncode != 0:
+                                    st.error(f"Commit failed: {r_commit.stderr}")
                                 else:
-                                    # push 失败常见原因提示
-                                    err = r_push.stderr
-                                    st.error(f"Push failed: {err}")
-                                    if "no upstream" in err or "no tracking" in err.lower():
-                                        branch = subprocess.run(
-                                            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                                            cwd=repo_path, capture_output=True, text=True,
-                                        ).stdout.strip()
-                                        st.info(f"Tip: run `git push --set-upstream origin {branch}` once to set the upstream.")
+                                    st.success("Committed!")
+                                    with st.spinner("Pushing..."):
+                                        r_push = subprocess.run(
+                                            ["git", "push"], cwd=repo_path,
+                                            capture_output=True, text=True,
+                                            encoding="utf-8", errors="replace",
+                                        )
+                                    if r_push.returncode == 0:
+                                        st.success("Pushed successfully!")
+                                        st.code(r_push.stdout or r_push.stderr)
+                                        st.session_state.pop("chosen", None)
+                                        st.session_state.pop("candidates", None)
+                                        st.session_state.pop("edited_msg", None)
+                                    else:
+                                        err = r_push.stderr
+                                        st.error(f"Push failed: {err}")
+                                        if "no upstream" in err or "no tracking" in err.lower():
+                                            branch = subprocess.run(
+                                                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                                                cwd=repo_path, capture_output=True, text=True,
+                                            ).stdout.strip()
+                                            st.info(f"Tip: run `git push --set-upstream origin {branch}` once to set the upstream.")
 
 
 # ══════════════════════════════════════════════════════════════════════════════

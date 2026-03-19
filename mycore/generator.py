@@ -59,9 +59,14 @@ USER_TEMPLATE = """Generate a commit message for the following Git diff.
 Branch: {branch}
 Files changed: {files}
 Stats: {stats}
-{style_section}
+{developer_hint}{template_rules}{style_section}
 Diff:
 {diff}
+"""
+
+DEVELOPER_HINT_TEMPLATE = """
+Developer's note (what they intended with this change — treat this as high-priority context):
+{hint}
 """
 
 STYLE_SECTION_TEMPLATE = """
@@ -90,6 +95,8 @@ class CommitMessageGenerator:
         self.style_examples: List[str] = style_examples or []
         self.backend, self.model = self._resolve_backend(backend, model)
         self._language = "en"
+        self._template_rules = ""
+        self._user_hint = ""
 
     # ── public API ────────────────────────────────────────────────────────────
 
@@ -110,6 +117,14 @@ class CommitMessageGenerator:
     def set_language(self, lang: str) -> None:
         """Set message language: 'en' (default) or 'zh' (Chinese)."""
         self._language = lang
+
+    def set_template_rules(self, rules: str) -> None:
+        """Inject project-level template rules into the prompt."""
+        self._template_rules = rules
+
+    def set_user_hint(self, hint: str) -> None:
+        """Inject developer's free-text intent note into the prompt."""
+        self._user_hint = hint.strip()
 
     # ── backend resolution ────────────────────────────────────────────────────
 
@@ -144,10 +159,20 @@ class CommitMessageGenerator:
             examples_str = "\n".join(f"  - {e}" for e in self.style_examples)
             style_section = STYLE_SECTION_TEMPLATE.format(examples=examples_str)
 
+        developer_hint = ""
+        if self._user_hint:
+            developer_hint = DEVELOPER_HINT_TEMPLATE.format(hint=self._user_hint)
+
+        template_rules = ""
+        if self._template_rules:
+            template_rules = f"\nProject-specific rules (follow these in addition to the above):\n{self._template_rules}\n"
+
         return USER_TEMPLATE.format(
             branch=ctx.branch,
             files=", ".join(ctx.files_changed) or "unknown",
             stats=ctx.stats or "unknown",
+            developer_hint=developer_hint,
+            template_rules=template_rules,
             style_section=style_section,
             diff=diff,
         )
