@@ -1981,8 +1981,8 @@ with tab_split:
 
                         if st.button(f"Execute Split {i+1}", key=f"split_exec_{i}",
                                      use_container_width=True):
-                            from mycore.splitter import SplitPlan as _SP
-                            current_plan = _SP(
+                            from mycore.splitter import SplitItem as _SI
+                            current_plan = _SI(
                                 commit_message=msg,
                                 files=plan.files,
                                 rationale=plan.rationale,
