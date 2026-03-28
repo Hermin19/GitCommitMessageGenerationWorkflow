@@ -39,12 +39,19 @@ def generate(
     repo: str = typer.Option(".", "--repo", "-r", help="Path to git repository"),
     model: Optional[str] = typer.Option(None, "--model", "-m", help="LLM model name"),
     backend: Optional[str] = typer.Option(None, "--backend", "-b", help="openai | anthropic | ollama"),
-    top_k: int = typer.Option(1, "--top-k", "-k", help="Number of candidates to generate"),
+    top_k: int = typer.Option(1, "--top-k", "-k", help="Number of candidates (ignored in agent mode)"),
     dry_run: bool = typer.Option(False, "--dry-run", help="Print message without committing"),
     auto_add: bool = typer.Option(True, "--auto-add/--no-auto-add", help="Auto git add before parsing"),
     diff_file: Optional[Path] = typer.Option(None, "--diff-file", help="Read diff from file"),
+    agent: bool = typer.Option(False, "--agent", help="Use ReAct agent mode (self-healing, guaranteed valid output)"),
+    max_retries: int = typer.Option(3, "--max-retries", help="Max retries in agent mode"),
+    hint: Optional[str] = typer.Option(None, "--hint", help="Developer intent note injected into agent prompt"),
 ):
-    """Generate a commit message for staged changes."""
+    """Generate a commit message for staged changes.
+
+    Use --agent for self-healing mode: the agent loops until the message passes
+    validation or the retry budget is exhausted, feeding errors back to the LLM.
+    """
     if auto_add:
         subprocess.run(["git", "add", "."], cwd=repo, capture_output=True)
 
@@ -67,6 +74,60 @@ def generate(
         title="Diff Summary", border_style="dim",
     ))
 
+    # ── Agent mode ────────────────────────────────────────────────────────────
+    if agent:
+        from mycore.agent import CommitAgent, AgentMaxRetriesError
+
+        console.print(Panel(
+            f"[bold cyan]ReAct Agent Mode[/bold cyan]\n"
+            f"max_retries=[bold]{max_retries}[/bold]  "
+            f"backend=[bold]{backend or 'auto'}[/bold]  "
+            f"model=[bold]{model or 'auto'}[/bold]",
+            border_style="cyan",
+        ))
+        if hint:
+            console.print(f"[dim]Intent hint: {hint}[/dim]")
+
+        commit_agent = CommitAgent.from_env(
+            model=model, backend=backend,
+            max_retries=max_retries, raise_on_failure=False,
+        )
+
+        with console.status("[bold cyan]Agent is running ReAct loop..."):
+            result = commit_agent.run(ctx, user_hint=hint or "")
+
+        # Show reasoning trace
+        trace_table = Table(title="Agent Reasoning Trace", show_lines=True)
+        trace_table.add_column("Attempt", style="dim", width=8)
+        trace_table.add_column("Thought", min_width=30)
+        trace_table.add_column("Action", style="bold", min_width=30)
+        trace_table.add_column("Valid?", justify="center", width=8)
+        trace_table.add_column("Error / ms", min_width=20)
+
+        for step in result.thought_chain:
+            valid_str = "[green]OK[/green]" if step.validation.valid else "[red]FAIL[/red]"
+            err_str = ("; ".join(step.validation.errors) if not step.validation.valid
+                       else f"[dim]{step.duration_ms}ms[/dim]")
+            trace_table.add_row(
+                str(step.attempt),
+                step.thought[:60] + ("…" if len(step.thought) > 60 else ""),
+                step.action,
+                valid_str,
+                err_str,
+            )
+
+        console.print(trace_table)
+
+        final_msg = result.message
+        status_icon = "[green]✅ Valid[/green]" if result.success else "[yellow]⚠️  Best effort (invalid)[/yellow]"
+        console.print(f"\n{status_icon}  [bold]{final_msg}[/bold]  [dim]({result.attempts} attempt(s))[/dim]")
+
+        if not dry_run:
+            subprocess.run(["git", "commit", "-m", final_msg], cwd=repo)
+            console.print(f"[bold green]Committed:[/bold green] {final_msg}")
+        return
+
+    # ── Standard mode (unchanged) ─────────────────────────────────────────────
     gen = CommitMessageGenerator(model=model, backend=backend)
     console.print(f"[dim]backend=[bold]{gen.backend}[/bold]  model=[bold]{gen.model}[/bold][/dim]")
 

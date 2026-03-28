@@ -20,6 +20,7 @@ from .schemas import (
 )
 
 from .hook_manager  import HookManager, HookStatus
+from .agent         import CommitAgent, AgentResult, AgentState, AgentMaxRetriesError, AgentLLMError
 from .i18n          import t, set_lang, get_lang
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "PRDescriptionGenerator", "GitHistoryQA", "RepoStats", "RepoRegistry", "RepoEntry",
     "BranchAdvisor", "CommitReverter", "RevertAnalysis",
     "HookManager", "HookStatus",
+    "CommitAgent", "AgentResult", "AgentState", "AgentMaxRetriesError", "AgentLLMError",
     "t", "set_lang", "get_lang",
     "DiffContext", "ValidationResult", "ClusterResult",
     "ReviewResult", "ReviewIssue",
