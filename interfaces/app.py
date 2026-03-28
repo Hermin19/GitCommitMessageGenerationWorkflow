@@ -529,7 +529,7 @@ with tab_gen:
                         if r_c.returncode != 0:
                             st.error(f"Commit failed: {r_c.stderr}")
                             return False
-                        st.success(t("gen.committed"))
+                        st.success(tem("gen.committed"))
                         st.code(r_c.stdout)
                         _hint_s = st.session_state.get("gen_hint", "")
                         _files_s = (st.session_state["gen_ctx"].files_changed
@@ -544,7 +544,7 @@ with tab_gen:
                             if r_p.returncode == 0:
                                 _append_gen_history(repo_path, msg, _hint_s,
                                                     _files_s, "commit+push")
-                                st.success(t("gen.pushed"))
+                                st.success(tem("gen.pushed"))
                                 st.code(r_p.stdout or r_p.stderr)
                             else:
                                 err = r_p.stderr
