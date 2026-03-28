@@ -927,10 +927,10 @@ with tab_changelog:
                                     for e in result.breaking_changes
                                 ],
                                 "sections": {
-                                    t: [{"hash": e.commit_hash, "scope": e.scope,
+                                    type_key: [{"hash": e.commit_hash, "scope": e.scope,
                                          "subject": e.subject, "breaking": e.breaking}
                                         for e in entries]
-                                    for t, entries in result.sections.items()
+                                    for type_key, entries in result.sections.items()
                                 },
                             }
                             json_path = _Path(repo_path) / "CHANGELOG.json"
