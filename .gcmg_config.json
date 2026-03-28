@@ -1,0 +1,27 @@
+{
+  "allowed_types": [
+    "feat",
+    "fix",
+    "docs",
+    "style",
+    "refactor",
+    "perf",
+    "test",
+    "chore",
+    "ci",
+    "build",
+    "revert"
+  ],
+  "suggested_scopes": [],
+  "max_subject_len": 50,
+  "max_subject_length": 50,
+  "max_total_len": 72,
+  "language": "en",
+  "preferred_language": "en",
+  "custom_examples": [],
+  "project_name": "",
+  "convention_notes": "",
+  "require_scope": false,
+  "extra_instruction": "",
+  "footer_template": ""
+}
