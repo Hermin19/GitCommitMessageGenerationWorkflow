@@ -157,7 +157,7 @@ def get_lang() -> str:
     return _lang
 
 
-def t(key: str, **kwargs) -> str:
+def tem(key: str, **kwargs) -> str:
     """Return the translated string for *key* in the current language.
 
     Supports simple format substitution via keyword args:

@@ -21,7 +21,7 @@ from .schemas import (
 
 from .hook_manager  import HookManager, HookStatus
 from .agent         import CommitAgent, AgentResult, AgentState, AgentMaxRetriesError, AgentLLMError
-from .i18n          import t, set_lang, get_lang
+from .i18n          import tem, set_lang, get_lang
 
 __all__ = [
     "GitDiffParser", "CommitMessageGenerator", "CommitValidator",

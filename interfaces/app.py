@@ -14,7 +14,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-from mycore.i18n import t, set_lang, get_lang
+from mycore.i18n import tem, set_lang, get_lang
 from mycore.parser import GitDiffParser
 from mycore.generator import CommitMessageGenerator
 from mycore.validator import CommitValidator
@@ -66,30 +66,30 @@ with st.sidebar:
     st.caption("🌐 UI Language / 界面语言")
     st.divider()
 
-    st.title(t("sidebar.title"))
+    st.title(tem("sidebar.title"))
 
-    st.subheader(t("sidebar.llm_backend"))
-    backend = st.selectbox(t("sidebar.backend"), ["openai", "anthropic", "ollama"], index=0)
+    st.subheader(tem("sidebar.llm_backend"))
+    backend = st.selectbox(tem("sidebar.backend"), ["openai", "anthropic", "ollama"], index=0)
     model_defaults = {"openai": "deepseek-chat", "anthropic": "claude-3-5-haiku-20241022", "ollama": "llama3"}
-    model = st.text_input(t("sidebar.model"), value=model_defaults[backend])
+    model = st.text_input(tem("sidebar.model"), value=model_defaults[backend])
 
-    st.subheader(t("sidebar.api_keys"))
-    api_key = st.text_input(t("sidebar.api_key"), value=os.getenv("OPENAI_API_KEY", ""), type="password")
-    base_url = st.text_input(t("sidebar.base_url"), value=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"))
+    st.subheader(tem("sidebar.api_keys"))
+    api_key = st.text_input(tem("sidebar.api_key"), value=os.getenv("OPENAI_API_KEY", ""), type="password")
+    base_url = st.text_input(tem("sidebar.base_url"), value=os.getenv("OPENAI_BASE_URL", "https://api.deepseek.com"))
     if api_key:
         os.environ["OPENAI_API_KEY"] = api_key
     if base_url:
         os.environ["OPENAI_BASE_URL"] = base_url
 
     st.divider()
-    st.subheader(t("sidebar.repository"))
+    st.subheader(tem("sidebar.repository"))
 
     registry = get_registry()
     repo_names = registry.names()
 
     if repo_names:
         selected_name = st.selectbox(
-            t("sidebar.active_repo"),
+            tem("sidebar.active_repo"),
             options=repo_names,
             key="active_repo_name",
         )
@@ -107,15 +107,15 @@ with st.sidebar:
     else:
         repo_path = st.text_input("Repo path (no repos registered yet)", value=".")
 
-    if st.button(t("sidebar.git_add"), use_container_width=True):
+    if st.button(tem("sidebar.git_add"), use_container_width=True):
         subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
-        st.toast(t("sidebar.staged_all"))
+        st.toast(tem("sidebar.staged_all"))
 
     # Quick-add current path to registry
-    with st.expander(t("sidebar.add_remove_repo")):
-        new_path = st.text_input(t("sidebar.local_path"), key="reg_path")
-        new_name = st.text_input(t("sidebar.display_name"), key="reg_name")
-        if st.button(t("sidebar.add_registry"), use_container_width=True):
+    with st.expander(tem("sidebar.add_remove_repo")):
+        new_path = st.text_input(tem("sidebar.local_path"), key="reg_path")
+        new_name = st.text_input(tem("sidebar.display_name"), key="reg_name")
+        if st.button(tem("sidebar.add_registry"), use_container_width=True):
             if new_path.strip():
                 auto = RepoRegistry.detect_from_path(new_path.strip())
                 name = new_name.strip() or auto.name
@@ -124,22 +124,22 @@ with st.sidebar:
                 st.toast(f"Added: {name}")
                 st.rerun()
             else:
-                st.warning(t("sidebar.enter_path"))
+                st.warning(tem("sidebar.enter_path"))
         if repo_names:
-            del_name = st.selectbox(t("sidebar.remove_repo"), options=["—"] + repo_names, key="reg_del")
-            if st.button(t("sidebar.remove"), use_container_width=True):
+            del_name = st.selectbox(tem("sidebar.remove_repo"), options=["—"] + repo_names, key="reg_del")
+            if st.button(tem("sidebar.remove"), use_container_width=True):
                 if del_name != "—":
                     registry.remove(del_name)
                     st.toast(f"Removed: {del_name}")
                     st.rerun()
 
     st.divider()
-    top_k = st.slider(t("sidebar.candidates"), 1, 5, 3)
+    top_k = st.slider(tem("sidebar.candidates"), 1, 5, 3)
 
     # ── Git Hook Management ───────────────────────────────────────────────────
     st.divider()
-    with st.expander(t("sidebar.hook_mgmt"), expanded=False):
-        st.caption(t("sidebar.hook_caption"))
+    with st.expander(tem("sidebar.hook_mgmt"), expanded=False):
+        st.caption(tem("sidebar.hook_caption"))
         from mycore.hook_manager import HookManager, HookStatus
 
         _hmgr = HookManager(repo_path=repo_path)
@@ -190,9 +190,9 @@ st.title("🔀 Git Workflow Assistant")
 st.caption("Commit generation · Code review · Changelog — powered by LLM" if get_lang()=="en" else "提交生成 · 代码审查 · 变更日志 — LLM 驱动")
 
 tab_gen, tab_review, tab_changelog, tab_pr, tab_stats, tab_multi, tab_revert, tab_template, tab_split, tab_cluster = st.tabs([
-    t("tab.generate"), t("tab.review"), t("tab.changelog"), t("tab.pr"),
-    t("tab.stats"), t("tab.multi"), t("tab.revert"), t("tab.template"),
-    t("tab.split"), t("tab.cluster"),
+    tem("tab.generate"), tem("tab.review"), tem("tab.changelog"), tem("tab.pr"),
+    tem("tab.stats"), tem("tab.multi"), tem("tab.revert"), tem("tab.template"),
+    tem("tab.split"), tem("tab.cluster"),
 ])
 
 
@@ -235,11 +235,11 @@ with tab_gen:
     col_left, col_right = st.columns([1, 1], gap="large")
 
     with col_left:
-        st.subheader(t("gen.diff_input"))
-        input_mode = st.radio(t("gen.source"), [t("gen.from_repo"), t("gen.paste")], horizontal=True)
+        st.subheader(tem("gen.diff_input"))
+        input_mode = st.radio(tem("gen.source"), [tem("gen.from_repo"), tem("gen.paste")], horizontal=True)
 
-        if input_mode == t("gen.from_repo"):
-            if st.button(t("gen.load_diff"), use_container_width=True, key="load_gen"):
+        if input_mode == tem("gen.from_repo"):
+            if st.button(tem("gen.load_diff"), use_container_width=True, key="load_gen"):
                 try:
                     ctx = GitDiffParser(repo_path).parse()
                     st.session_state["gen_ctx"] = ctx
@@ -309,22 +309,22 @@ with tab_gen:
                 else:
                     st.code(ctx.raw_diff[:3000] + ("..." if len(ctx.raw_diff) > 3000 else ""), language="diff")
         else:
-            pasted = st.text_area(t("common.paste_diff"), height=280, placeholder=t("gen.paste_placeholder"))
+            pasted = st.text_area(tem("common.paste_diff"), height=280, placeholder=tem("gen.paste_placeholder"))
             if pasted.strip():
                 st.session_state["gen_ctx"] = GitDiffParser().parse_from_string(pasted)
 
     with col_right:
-        st.subheader(t("gen.generated"))
+        st.subheader(tem("gen.generated"))
         if "gen_ctx" not in st.session_state:
-            st.info(t("gen.load_first"))
+            st.info(tem("gen.load_first"))
         else:
             ctx = st.session_state["gen_ctx"]
             if ctx.is_empty:
-                st.warning(t("gen.empty_diff"))
+                st.warning(tem("gen.empty_diff"))
             else:
                 # ── Developer intent input ─────────────────────────────────────
                 user_hint = st.text_area(
-                    t("gen.intent_expander"),
+                    tem("gen.intent_expander"),
                     height=80,
                     key="gen_hint",
                     placeholder=(
@@ -351,7 +351,7 @@ with tab_gen:
                     )
                 with lang_col:
                     lang_opt = st.radio(
-                        t("gen.lang_label"),
+                        tem("gen.lang_label"),
                         ["English", "中文"],
                         horizontal=True,
                         key="gen_lang",
@@ -363,7 +363,7 @@ with tab_gen:
                     )
 
                 # ── Generate button ────────────────────────────────────────────
-                if st.button(t("gen.generate_btn"), type="primary",
+                if st.button(tem("gen.generate_btn"), type="primary",
                               use_container_width=True, key="btn_gen"):
                     # Reset downstream state
                     for _k in ["chosen", "edited_msg", "candidates",
@@ -472,7 +472,7 @@ with tab_gen:
                 # ── Standard mode candidates ───────────────────────────────────
                 if not use_agent and "candidates" in st.session_state:
                     validator = CommitValidator()
-                    st.write(t("gen.candidates_label"))
+                    st.write(tem("gen.candidates_label"))
                     for i, msg in enumerate(st.session_state["candidates"]):
                         res = validator.validate(msg)
                         badge = "✅" if res.valid else "❌"
@@ -482,7 +482,7 @@ with tab_gen:
                         )
                         with st.container(border=True):
                             st.markdown(f"{badge} `{msg}`{fix_hint}")
-                            if st.button(t("gen.use_this"), key=f"use_{i}"):
+                            if st.button(tem("gen.use_this"), key=f"use_{i}"):
                                 st.session_state["chosen"] = msg
                                 st.session_state["edited_msg"] = (
                                     res.suggested_fix
@@ -493,8 +493,8 @@ with tab_gen:
                 # ── Edit + live validation (shared by both modes) ──────────────
                 if "chosen" in st.session_state:
                     st.divider()
-                    st.write(t("gen.edit_title"))
-                    st.caption(t("gen.edit_caption"))
+                    st.write(tem("gen.edit_title"))
+                    st.caption(tem("gen.edit_caption"))
 
                     edited = st.text_input(
                         "Commit message",
@@ -508,7 +508,7 @@ with tab_gen:
                     _lv = CommitValidator()
                     live_res = _lv.validate(edited)
                     if live_res.valid:
-                        st.success(t("gen.valid_msg"))
+                        st.success(tem("gen.valid_msg"))
                     else:
                         _err_msg = ", ".join(live_res.errors) if live_res.errors else "Invalid format"
                         st.error(
@@ -599,7 +599,7 @@ with tab_gen:
                             # Agent failed or message was manually edited to invalid
                             bc1, bc2 = st.columns(2)
                             with bc1:
-                                if st.button(t("gen.commit_btn"),
+                                if st.button(tem("gen.commit_btn"),
                                              type="primary",
                                              use_container_width=True,
                                              key="agent_force_commit"):
@@ -612,7 +612,7 @@ with tab_gen:
                                         _do_git_commit(edited, then_push=False)
                                         st.rerun()
                             with bc2:
-                                if st.button(t("gen.commit_push_btn"),
+                                if st.button(tem("gen.commit_push_btn"),
                                              type="primary",
                                              use_container_width=True,
                                              key="agent_force_push"):
@@ -626,7 +626,7 @@ with tab_gen:
                     else:
                         col_a, col_b, col_c = st.columns(3)
                         with col_b:
-                            if st.button(t("gen.commit_btn"), type="primary",
+                            if st.button(tem("gen.commit_btn"), type="primary",
                                          use_container_width=True,
                                          key="std_commit"):
                                 if not live_res.valid:
@@ -641,7 +641,7 @@ with tab_gen:
                                     _do_git_commit(edited, then_push=False)
                                     st.rerun()
                         with col_c:
-                            if st.button(t("gen.commit_push_btn"), type="primary",
+                            if st.button(tem("gen.commit_push_btn"), type="primary",
                                          use_container_width=True,
                                          key="std_commit_push"):
                                 if not live_res.valid:
@@ -677,16 +677,16 @@ with tab_gen:
 # TAB 2 — Code Review
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_review:
-    st.subheader(t("rev.title"))
-    st.caption(t("rev.caption"))
+    st.subheader(tem("rev.title"))
+    st.caption(tem("rev.caption"))
 
     col_l, col_r = st.columns([1, 1], gap="large")
 
     with col_l:
         st.write("**Diff Input**")
-        rev_mode = st.radio(t("gen.source"), [t("gen.from_repo"), t("gen.paste")],
+        rev_mode = st.radio(tem("gen.source"), [tem("gen.from_repo"), tem("gen.paste")],
                             horizontal=True, key="rev_mode")
-        if rev_mode == t("gen.from_repo"):
+        if rev_mode == tem("gen.from_repo"):
             if st.button("Load diff", use_container_width=True, key="load_rev"):
                 try:
                     st.session_state["rev_ctx"] = GitDiffParser(repo_path).parse()
@@ -706,7 +706,7 @@ with tab_review:
     with col_r:
         st.write("**Review Result**")
         if "rev_ctx" not in st.session_state:
-            st.info(t("gen.load_first"))
+            st.info(tem("gen.load_first"))
         else:
             ctx = st.session_state["rev_ctx"]
             if st.button("Run Review", type="primary", use_container_width=True):
@@ -927,10 +927,10 @@ with tab_changelog:
                                     for e in result.breaking_changes
                                 ],
                                 "sections": {
-                                    type_key: [{"hash": e.commit_hash, "scope": e.scope,
+                                    t: [{"hash": e.commit_hash, "scope": e.scope,
                                          "subject": e.subject, "breaking": e.breaking}
                                         for e in entries]
-                                    for type_key, entries in result.sections.items()
+                                    for t, entries in result.sections.items()
                                 },
                             }
                             json_path = _Path(repo_path) / "CHANGELOG.json"
@@ -1777,8 +1777,8 @@ with tab_revert:
 # TAB 8 — Commit Message Templates
 # ══════════════════════════════════════════════════════════════════════════════
 with tab_template:
-    st.subheader(t("tmpl.title"))
-    st.caption(t("tmpl.caption"))
+    st.subheader(tem("tmpl.title"))
+    st.caption(tem("tmpl.caption"))
 
     from mycore.template_manager import CommitTemplateManager, CommitTemplate, DEFAULT_TYPES
 
@@ -1834,7 +1834,7 @@ with tab_template:
     bc1, bc2, bc3 = st.columns(3)
 
     with bc1:
-        if st.button(t("tmpl.save"), type="primary", use_container_width=True):
+        if st.button(tem("tmpl.save"), type="primary", use_container_width=True):
             new_tpl = CommitTemplate(
                 allowed_types=[_t.strip() for _t in types_input.splitlines() if _t.strip()],
                 suggested_scopes=[s.strip() for s in scopes_input.splitlines() if s.strip()],
@@ -1849,28 +1849,28 @@ with tab_template:
             st.session_state["active_template"] = new_tpl
 
     with bc2:
-        if st.button(t("tmpl.reset"), use_container_width=True):
+        if st.button(tem("tmpl.reset"), use_container_width=True):
             tmgr.reset()
             st.toast("Config reset to defaults.")
             st.rerun()
 
     with bc3:
         if tmgr.exists():
-            st.info(t("tmpl.active", name=tmgr.config_path.name))
+            st.info(tem("tmpl.active", name=tmgr.config_path.name))
         else:
-            st.info(t("tmpl.no_config"))
+            st.info(tem("tmpl.no_config"))
 
     # ── Export / Import ───────────────────────────────────────────────────────
     st.divider()
     exp_col, imp_col = st.columns(2)
 
     with exp_col:
-        st.write(t("tmpl.export"))
-        st.caption(t("tmpl.export_caption"))
+        st.write(tem("tmpl.export"))
+        st.caption(tem("tmpl.export_caption"))
         if tmgr.exists():
             _raw_cfg = tmgr.config_path.read_text(encoding="utf-8")
             st.download_button(
-                label=t("tmpl.export"),
+                label=tem("tmpl.export"),
                 data=_raw_cfg,
                 file_name=".gcmg_config.json",
                 mime="application/json",
@@ -1878,13 +1878,13 @@ with tab_template:
                 key="tmpl_export_dl",
             )
         else:
-            st.info(t("tmpl.no_config"))
+            st.info(tem("tmpl.no_config"))
 
     with imp_col:
-        st.write(t("tmpl.import"))
-        st.caption(t("tmpl.import_caption"))
+        st.write(tem("tmpl.import"))
+        st.caption(tem("tmpl.import_caption"))
         _uploaded = st.file_uploader(
-            t("tmpl.import"),
+            tem("tmpl.import"),
             type=["json"],
             key="tmpl_import_upload",
             label_visibility="collapsed",
@@ -1895,16 +1895,16 @@ with tab_template:
                 _valid_fields = CommitTemplate.__dataclass_fields__
                 _imported = CommitTemplate(**{k: v for k, v in _data.items() if k in _valid_fields})
                 tmgr.save(_imported)
-                st.success(t("tmpl.import_success"))
+                st.success(tem("tmpl.import_success"))
                 st.rerun()
             except Exception as _ie:
-                st.error(t("tmpl.import_error", err=str(_ie)))
+                st.error(tem("tmpl.import_error", err=str(_ie)))
 
     # Preview
     if tmgr.exists():
-        with st.expander(t("tmpl.preview_prompt"), expanded=False):
+        with st.expander(tem("tmpl.preview_prompt"), expanded=False):
             _hint = tpl.to_prompt_hint()
-            st.code(_hint if _hint else t("tmpl.no_hints"), language=None)
+            st.code(_hint if _hint else tem("tmpl.no_hints"), language=None)
 
 
 # ══════════════════════════════════════════════════════════════════════════════
