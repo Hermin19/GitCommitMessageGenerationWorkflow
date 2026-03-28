@@ -322,72 +322,175 @@ with tab_gen:
             if ctx.is_empty:
                 st.warning(t("gen.empty_diff"))
             else:
-                # ── Developer intent input ────────────────────────────────────
+                # ── Developer intent input ─────────────────────────────────────
                 user_hint = st.text_area(
                     t("gen.intent_expander"),
                     height=80,
                     key="gen_hint",
                     placeholder=(
-                        "e.g. 'Mainly optimised the login endpoint performance, "
-                        "also fixed a null-pointer edge case in token expiry.'\n"
-                        "The LLM will combine this with the diff to produce a better message."
+                        "e.g. Optimised login endpoint performance, "
+                        "also fixed a null-pointer edge case in token expiry."
                     ),
                 )
 
-                # Language selector
-                lang_opt = st.radio("Message language", ["English", "中文"], horizontal=True, key="gen_lang")
-                if st.button(t("gen.generate_btn"), type="primary", use_container_width=True, key="btn_gen"):
-                    with st.spinner(f"Calling {backend}/{model}..."):
-                        try:
-                            gen = CommitMessageGenerator(model=model, backend=backend)
-                            style_ex = load_style_examples(repo_path)
-                            if style_ex:
-                                gen.set_style_examples(style_ex)
-                                st.caption(f"Style injection: {len(style_ex)} examples loaded.")
-                            if lang_opt == "中文":
-                                gen.set_language("zh")
-                            # Inject developer hint
-                            if user_hint.strip():
-                                gen.set_user_hint(user_hint.strip())
-                            # Inject template rules if config exists
-                            try:
-                                from mycore.template_manager import CommitTemplateManager
-                                _tmgr = CommitTemplateManager(repo_path)
-                                if _tmgr.exists():
-                                    _tmpl = _tmgr.load()
-                                    hint = _tmpl.to_prompt_hint()
-                                    if hint:
-                                        gen.set_template_rules(hint)
-                                    if _tmpl.preferred_language == "zh":
-                                        gen.set_language("zh")
-                                    st.caption(f"Template loaded: {len(_tmpl.allowed_types)} types, scope={'required' if _tmpl.require_scope else 'optional'}")
-                            except Exception:
-                                pass
-                            st.session_state["candidates"] = gen.generate_candidates(ctx, k=top_k)
-                            # Clear any previous chosen/edited state on regenerate
-                            st.session_state.pop("chosen", None)
-                            st.session_state.pop("edited_msg", None)
-                        except Exception as e:
-                            st.error(str(e))
+                # ── Mode selector + Language ───────────────────────────────────
+                mode_col, lang_col = st.columns([1, 1])
+                with mode_col:
+                    use_agent = st.toggle(
+                        "🤖 Agent 模式 / Agent Mode",
+                        value=st.session_state.get("gen_use_agent", False),
+                        key="gen_use_agent",
+                        help=(
+                            "Agent 模式：LLM 输出 Thought + Action，"
+                            "Validator 自动校验，失败时将错误反馈给 LLM 重试，"
+                            "直到生成完全合规的提交信息。\n\n"
+                            "Agent Mode: LLM outputs Thought + Action. "
+                            "Validator auto-checks; on failure the error is fed back "
+                            "to the LLM for self-correction until the message is valid."
+                        ),
+                    )
+                with lang_col:
+                    lang_opt = st.radio(
+                        t("gen.lang_label"),
+                        ["English", "中文"],
+                        horizontal=True,
+                        key="gen_lang",
+                    )
 
-                if "candidates" in st.session_state:
+                if use_agent:
+                    agent_retries = st.slider(
+                        "最大重试次数 / Max retries", 1, 5, 3, key="gen_agent_retries"
+                    )
+
+                # ── Generate button ────────────────────────────────────────────
+                if st.button(t("gen.generate_btn"), type="primary",
+                              use_container_width=True, key="btn_gen"):
+                    # Reset downstream state
+                    for _k in ["chosen", "edited_msg", "candidates",
+                                "agent_result", "agent_trace"]:
+                        st.session_state.pop(_k, None)
+
+                    _hint = st.session_state.get("gen_hint", "").strip()
+
+                    # Collect template rules
+                    _template_rules = ""
+                    try:
+                        from mycore.template_manager import CommitTemplateManager
+                        _tmgr2 = CommitTemplateManager(repo_path)
+                        if _tmgr2.exists():
+                            _tmpl2 = _tmgr2.load()
+                            _template_rules = _tmpl2.to_prompt_hint()
+                    except Exception:
+                        pass
+
+                    # ── Agent mode ─────────────────────────────────────────────
+                    if use_agent:
+                        from mycore.agent import CommitAgent
+                        _agent = CommitAgent.from_env(
+                            model=model, backend=backend,
+                            max_retries=agent_retries,
+                            raise_on_failure=False,
+                        )
+                        if lang_opt == "中文":
+                            _agent._gen.set_language("zh")
+                        _style_ex = load_style_examples(repo_path)
+
+                        with st.spinner("🤖 Agent 运行中 / Agent running..."):
+                            try:
+                                _ar = _agent.run(
+                                    ctx,
+                                    user_hint=_hint,
+                                    template_rules=_template_rules,
+                                    style_examples=_style_ex or None,
+                                )
+                                st.session_state["agent_result"] = _ar
+                                st.session_state["agent_trace"]  = _ar.thought_chain
+                                # Pre-populate edit box with agent result
+                                st.session_state["chosen"]    = _ar.message
+                                st.session_state["edited_msg"] = _ar.message
+                            except Exception as _ae:
+                                st.error(f"Agent error: {_ae}")
+
+                    # ── Standard mode ──────────────────────────────────────────
+                    else:
+                        with st.spinner(f"Calling {backend}/{model}..."):
+                            try:
+                                _gen = CommitMessageGenerator(model=model, backend=backend)
+                                _style_ex = load_style_examples(repo_path)
+                                if _style_ex:
+                                    _gen.set_style_examples(_style_ex)
+                                if lang_opt == "中文":
+                                    _gen.set_language("zh")
+                                if _hint:
+                                    _gen.set_user_hint(_hint)
+                                if _template_rules:
+                                    _gen.set_template_rules(_template_rules)
+                                st.session_state["candidates"] = _gen.generate_candidates(ctx, k=top_k)
+                            except Exception as _e:
+                                st.error(str(_e))
+
+                # ── Agent result display ───────────────────────────────────────
+                if use_agent and "agent_result" in st.session_state:
+                    _ar = st.session_state["agent_result"]
+                    _trace = st.session_state.get("agent_trace", [])
+
+                    # Summary banner
+                    if _ar.success:
+                        st.success(
+                            f"✅ Agent 生成成功 / Agent succeeded · "
+                            f"{_ar.attempts} 次调用 / attempt(s)"
+                        )
+                    else:
+                        st.warning(
+                            f"⚠️ Agent 已达最大重试次数，返回最佳候选 / "
+                            f"Max retries reached, returning best candidate · "
+                            f"{_ar.attempts} attempt(s)"
+                        )
+
+                    # Reasoning trace expander
+                    if _trace:
+                        with st.expander(
+                            f"🧠 推理链 / Reasoning trace ({len(_trace)} step(s))",
+                            expanded=len(_trace) > 1,
+                        ):
+                            for _step in _trace:
+                                _icon = "✅" if _step.validation.valid else "❌"
+                                with st.container(border=True):
+                                    sc1, sc2 = st.columns([1, 4])
+                                    sc1.markdown(f"**Attempt {_step.attempt}** {_icon}")
+                                    sc1.caption(f"{_step.duration_ms} ms")
+                                    sc2.markdown(f"**Thought:** {_step.thought}")
+                                    sc2.code(_step.action, language=None)
+                                    if not _step.validation.valid:
+                                        _errs = ", ".join(_step.validation.errors)
+                                        sc2.error(f"❌ {_errs}")
+                                        if _step.validation.suggested_fix:
+                                            sc2.caption(
+                                                f"Suggested: `{_step.validation.suggested_fix}`"
+                                            )
+
+                # ── Standard mode candidates ───────────────────────────────────
+                if not use_agent and "candidates" in st.session_state:
                     validator = CommitValidator()
                     st.write(t("gen.candidates_label"))
                     for i, msg in enumerate(st.session_state["candidates"]):
                         res = validator.validate(msg)
                         badge = "✅" if res.valid else "❌"
-                        fix_hint = f"  \n⚠️ `{res.suggested_fix}`" if not res.valid and res.suggested_fix else ""
+                        fix_hint = (
+                            f"  \n⚠️ `{res.suggested_fix}`"
+                            if not res.valid and res.suggested_fix else ""
+                        )
                         with st.container(border=True):
                             st.markdown(f"{badge} `{msg}`{fix_hint}")
                             if st.button(t("gen.use_this"), key=f"use_{i}"):
-                                # Pre-fill edit box with best version
                                 st.session_state["chosen"] = msg
                                 st.session_state["edited_msg"] = (
-                                    res.suggested_fix if not res.valid and res.suggested_fix else msg
+                                    res.suggested_fix
+                                    if not res.valid and res.suggested_fix else msg
                                 )
                                 st.rerun()
 
-                # ── Editable result + live validation ─────────────────────────
+                # ── Edit + live validation (shared by both modes) ──────────────
                 if "chosen" in st.session_state:
                     st.divider()
                     st.write(t("gen.edit_title"))
@@ -401,95 +504,151 @@ with tab_gen:
                         label_visibility="collapsed",
                     )
 
-                    # Live validation feedback
-                    validator = CommitValidator()
-                    live_res = validator.validate(edited)
+                    # Live validation
+                    _lv = CommitValidator()
+                    live_res = _lv.validate(edited)
                     if live_res.valid:
                         st.success(t("gen.valid_msg"))
                     else:
                         _err_msg = ", ".join(live_res.errors) if live_res.errors else "Invalid format"
-                        st.error(f"❌ {_err_msg}  \n"
-                                 f"Suggestion: `{live_res.suggested_fix or '—'}`")
+                        st.error(
+                            f"❌ {_err_msg}  \n"
+                            f"Suggestion: `{live_res.suggested_fix or '—'}`"
+                        )
 
-                    col_a, col_b, col_c = st.columns(3)
-
-                    # ── git commit ────────────────────────────────────────────
-                    with col_b:
-                        commit_blocked = not live_res.valid
-                        if st.button("git commit", type="primary",
-                                     use_container_width=True,
-                                     disabled=False):
-                            if not live_res.valid:
-                                st.warning(
-                                    "⚠️ Message does not meet Conventional Commits spec. "
-                                    "Commit anyway?"
-                                )
-                                if st.button("Yes, commit anyway", key="force_commit"):
-                                    _do_commit = True
-                                else:
-                                    _do_commit = False
-                            else:
-                                _do_commit = True
-
-                            if _do_commit:
-                                subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
-                                r = subprocess.run(
-                                    ["git", "commit", "-m", edited], cwd=repo_path,
+                    # ── Commit / Push buttons ──────────────────────────────────
+                    def _do_git_commit(msg: str, then_push: bool = False) -> bool:
+                        """Commit (and optionally push). Returns True on success."""
+                        subprocess.run(["git", "add", "."], cwd=repo_path,
+                                       capture_output=True)
+                        r_c = subprocess.run(
+                            ["git", "commit", "-m", msg], cwd=repo_path,
+                            capture_output=True, text=True,
+                            encoding="utf-8", errors="replace",
+                        )
+                        if r_c.returncode != 0:
+                            st.error(f"Commit failed: {r_c.stderr}")
+                            return False
+                        st.success(t("gen.committed"))
+                        st.code(r_c.stdout)
+                        _hint_s = st.session_state.get("gen_hint", "")
+                        _files_s = (st.session_state["gen_ctx"].files_changed
+                                    if "gen_ctx" in st.session_state else [])
+                        if then_push:
+                            with st.spinner("Pushing..."):
+                                r_p = subprocess.run(
+                                    ["git", "push"], cwd=repo_path,
                                     capture_output=True, text=True,
                                     encoding="utf-8", errors="replace",
                                 )
-                                if r.returncode == 0:
-                                    _hint_saved = st.session_state.get("gen_hint", "")
-                                    _files_saved = st.session_state.get("gen_ctx").files_changed if "gen_ctx" in st.session_state else []
-                                    _append_gen_history(repo_path, edited, _hint_saved, _files_saved, "commit")
-                                    st.success("Committed!")
-                                    st.code(r.stdout)
-                                    st.session_state.pop("chosen", None)
-                                    st.session_state.pop("candidates", None)
-                                    st.session_state.pop("edited_msg", None)
-                                else:
-                                    st.error(r.stderr)
-
-                    # ── git commit + push ─────────────────────────────────────
-                    with col_c:
-                        if st.button("commit + push", type="primary", use_container_width=True):
-                            if not live_res.valid:
-                                st.warning("❌ Please fix the message format before pushing.")
+                            if r_p.returncode == 0:
+                                _append_gen_history(repo_path, msg, _hint_s,
+                                                    _files_s, "commit+push")
+                                st.success(t("gen.pushed"))
+                                st.code(r_p.stdout or r_p.stderr)
                             else:
-                                subprocess.run(["git", "add", "."], cwd=repo_path, capture_output=True)
-                                r_commit = subprocess.run(
-                                    ["git", "commit", "-m", edited], cwd=repo_path,
-                                    capture_output=True, text=True,
-                                    encoding="utf-8", errors="replace",
-                                )
-                                if r_commit.returncode != 0:
-                                    st.error(f"Commit failed: {r_commit.stderr}")
-                                else:
-                                    st.success("Committed!")
-                                    with st.spinner("Pushing..."):
-                                        r_push = subprocess.run(
-                                            ["git", "push"], cwd=repo_path,
-                                            capture_output=True, text=True,
-                                            encoding="utf-8", errors="replace",
+                                err = r_p.stderr
+                                st.error(f"Push failed: {err}")
+                                if "no upstream" in err or "no tracking" in err.lower():
+                                    _br = subprocess.run(
+                                        ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+                                        cwd=repo_path, capture_output=True, text=True,
+                                    ).stdout.strip()
+                                    st.info(
+                                        f"Tip: run `git push --set-upstream origin {_br}` once."
+                                    )
+                                return False
+                        else:
+                            _append_gen_history(repo_path, msg, _hint_s,
+                                                _files_s, "commit")
+                        # Clear state after success
+                        for _k in ["chosen", "edited_msg", "candidates",
+                                    "agent_result", "agent_trace"]:
+                            st.session_state.pop(_k, None)
+                        return True
+
+                    # ── Agent mode: show auto-push option after valid result ────
+                    if use_agent and "agent_result" in st.session_state:
+                        _ar = st.session_state["agent_result"]
+                        if _ar.success and live_res.valid:
+                            st.info(
+                                "🤖 Agent 已生成合规提交信息。选择操作：\n\n"
+                                "Agent produced a valid message. Choose an action:"
+                            )
+                            ag1, ag2, ag3 = st.columns(3)
+                            with ag1:
+                                if st.button("✅ git commit",
+                                             type="primary",
+                                             use_container_width=True,
+                                             key="agent_commit"):
+                                    _do_git_commit(edited, then_push=False)
+                                    st.rerun()
+                            with ag2:
+                                if st.button("🚀 commit + push",
+                                             type="primary",
+                                             use_container_width=True,
+                                             key="agent_commit_push"):
+                                    _do_git_commit(edited, then_push=True)
+                                    st.rerun()
+                            with ag3:
+                                if st.button("✏️ 继续编辑 / Keep editing",
+                                             use_container_width=True,
+                                             key="agent_keep_edit"):
+                                    st.toast("继续编辑中 / Editing...")
+                        else:
+                            # Agent failed or message was manually edited to invalid
+                            bc1, bc2 = st.columns(2)
+                            with bc1:
+                                if st.button(t("gen.commit_btn"),
+                                             type="primary",
+                                             use_container_width=True,
+                                             key="agent_force_commit"):
+                                    if not live_res.valid:
+                                        st.warning(
+                                            "⚠️ 消息不符合规范，确定提交？/ "
+                                            "Message is not valid, commit anyway?"
                                         )
-                                    if r_push.returncode == 0:
-                                        _hint_saved = st.session_state.get("gen_hint", "")
-                                        _files_saved = st.session_state.get("gen_ctx").files_changed if "gen_ctx" in st.session_state else []
-                                        _append_gen_history(repo_path, edited, _hint_saved, _files_saved, "commit+push")
-                                        st.success("Pushed successfully!")
-                                        st.code(r_push.stdout or r_push.stderr)
-                                        st.session_state.pop("chosen", None)
-                                        st.session_state.pop("candidates", None)
-                                        st.session_state.pop("edited_msg", None)
                                     else:
-                                        err = r_push.stderr
-                                        st.error(f"Push failed: {err}")
-                                        if "no upstream" in err or "no tracking" in err.lower():
-                                            branch = subprocess.run(
-                                                ["git", "rev-parse", "--abbrev-ref", "HEAD"],
-                                                cwd=repo_path, capture_output=True, text=True,
-                                            ).stdout.strip()
-                                            st.info(f"Tip: run `git push --set-upstream origin {branch}` once to set the upstream.")
+                                        _do_git_commit(edited, then_push=False)
+                                        st.rerun()
+                            with bc2:
+                                if st.button(t("gen.commit_push_btn"),
+                                             type="primary",
+                                             use_container_width=True,
+                                             key="agent_force_push"):
+                                    if live_res.valid:
+                                        _do_git_commit(edited, then_push=True)
+                                        st.rerun()
+                                    else:
+                                        st.warning("❌ 请先修正格式再推送 / Fix format before pushing.")
+
+                    # ── Standard mode buttons ──────────────────────────────────
+                    else:
+                        col_a, col_b, col_c = st.columns(3)
+                        with col_b:
+                            if st.button(t("gen.commit_btn"), type="primary",
+                                         use_container_width=True,
+                                         key="std_commit"):
+                                if not live_res.valid:
+                                    st.warning(
+                                        "⚠️ Message does not meet Conventional Commits. "
+                                        "Commit anyway?"
+                                    )
+                                    if st.button("Yes, commit anyway", key="force_commit"):
+                                        _do_git_commit(edited, then_push=False)
+                                        st.rerun()
+                                else:
+                                    _do_git_commit(edited, then_push=False)
+                                    st.rerun()
+                        with col_c:
+                            if st.button(t("gen.commit_push_btn"), type="primary",
+                                         use_container_width=True,
+                                         key="std_commit_push"):
+                                if not live_res.valid:
+                                    st.warning("❌ Please fix the message format before pushing.")
+                                else:
+                                    _do_git_commit(edited, then_push=True)
+                                    st.rerun()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
